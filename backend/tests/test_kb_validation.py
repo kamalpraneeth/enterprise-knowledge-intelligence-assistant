@@ -81,7 +81,8 @@ def test_duplicate_stem_identifiers_rejected(tmp_path):
 
 def test_cli_exit_code_on_bad_directory():
     """Verify that running validate_kb.py CLI exits with code 1 on bad fixtures."""
-    cmd = [sys.executable, "scripts/validate_kb.py", str(FIXTURES_DIR)]
+    script_path = Path(__file__).resolve().parent.parent.parent / "scripts" / "validate_kb.py"
+    cmd = [sys.executable, str(script_path), str(FIXTURES_DIR)]
     res = subprocess.run(cmd, capture_output=True, text=True)
     assert res.returncode == 1
     assert "[FAILED]" in res.stdout

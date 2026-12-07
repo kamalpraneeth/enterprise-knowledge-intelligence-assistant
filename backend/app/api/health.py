@@ -65,6 +65,8 @@ async def system_status():
         "llm_configured": groq_ready if settings.LLM_PROVIDER == "groq" else (gemini_ready if settings.LLM_PROVIDER == "gemini" else True),
         "embedding_provider": embedder.provider_name,
         "embedding_model": embedder.model_name,
+        "embedding_type": embedder.embedding_type,
+        "embedding_description": embedder.description,
         "embedding_dimension": embedder.dimension,
         "database_backend": "PostgreSQL 16 + pgvector" if is_pg else "SQLite (Local/Test)",
         "vector_index": "HNSW + GIN FTS" if is_pg else "In-Memory Hybrid RRF",

@@ -178,6 +178,7 @@ async def get_metrics(
             "llm_model": settings.active_llm_model,
             "embedding_provider": embedder.provider_name,
             "embedding_model": embedder.model_name,
+            "embedding_type": embedder.embedding_type,
             "orchestrator": settings.AGENT_ORCHESTRATOR,
             "hybrid_search": settings.HYBRID_SEARCH_ENABLED,
         },

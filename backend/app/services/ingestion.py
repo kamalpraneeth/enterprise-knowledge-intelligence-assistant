@@ -298,7 +298,7 @@ def _validate_document_quality(text: str, filename: str, byte_size: int) -> None
             )
 
 
-async def ingest_document(document_id: str, db: AsyncSession) -> None:
+async def ingest_document(document_id: str, db: AsyncSession) -> bool:
     """
     Full idempotent ingestion pipeline:
     1. Load document record (reads from DB raw_text or local file on disk).
@@ -315,7 +315,7 @@ async def ingest_document(document_id: str, db: AsyncSession) -> None:
     doc = result.scalar_one_or_none()
     if not doc:
         log.error("Document not found for ingestion")
-        return
+        return False
 
     doc.status = DocumentStatus.PROCESSING
     doc.error_message = None
@@ -401,6 +401,7 @@ async def ingest_document(document_id: str, db: AsyncSession) -> None:
             page_count=page_count,
             elapsed_ms=round(elapsed_ms),
         )
+        return True
 
     except Exception as e:
         await db.rollback()
@@ -411,6 +412,7 @@ async def ingest_document(document_id: str, db: AsyncSession) -> None:
             doc.status = DocumentStatus.FAILED
             doc.error_message = str(e)[:500]
             await db.commit()
+        return False
 
 
 async def save_upload(filename: str, content: bytes) -> str:

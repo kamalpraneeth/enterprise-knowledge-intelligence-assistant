@@ -416,6 +416,8 @@ export interface SystemStatus {
   llm_fallback_model?: string;
   embedding_provider: string;
   embedding_model: string;
+  embedding_type?: 'dense_neural' | 'feature_hashing' | 'test_deterministic' | string;
+  embedding_description?: string;
   embedding_dimension: number;
   database_backend: string;
   vector_index: string;

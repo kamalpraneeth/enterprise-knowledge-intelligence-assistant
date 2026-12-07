@@ -22,11 +22,11 @@ from fastapi import (
     UploadFile,
 )
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.deps import get_current_user, require_knowledge_manager
+from app.core.deps import get_current_user, require_admin, require_knowledge_manager
 from app.core.rate_limit import get_client_ip, limiter
 from app.db.session import get_db
 from app.models.conversation import AuditEvent
@@ -310,6 +310,94 @@ async def list_documents(
         page=page,
         page_size=page_size,
     )
+
+
+@router.post("/reindex-all", summary="Re-embed all active documents and rebuild vector index (admin)")
+async def reindex_all_documents(
+    request: Request,
+    force: bool = Query(
+        default=False,
+        description="Re-embed even if document already uses the active embedding model",
+    ),
+    current_user: User = Depends(require_admin()),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Rebuild embeddings for all non-deleted documents using the currently active embedding
+    provider and refresh the PostgreSQL pgvector HNSW index when running on PostgreSQL.
+    """
+    from app.services.embedding import embedding_service
+
+    embedder = embedding_service()
+    target_model = embedder.model_name
+
+    res = await db.execute(
+        select(Document)
+        .where(Document.status != DocumentStatus.DELETED)
+        .order_by(Document.created_at.asc())
+    )
+    docs = res.scalars().all()
+
+    reindexed = 0
+    skipped = 0
+    failed = 0
+    for doc in docs:
+        if (
+            not force
+            and doc.status == DocumentStatus.INDEXED
+            and doc.embedding_model == target_model
+            and (doc.chunk_count or 0) > 0
+        ):
+            skipped += 1
+            continue
+        ok = await ingest_document(doc.id, db)
+        if ok:
+            reindexed += 1
+        else:
+            failed += 1
+
+    hnsw_reindexed = False
+    is_pg = "postgres" in settings.DATABASE_URL.lower()
+    if is_pg and reindexed > 0:
+        try:
+            await db.execute(text("REINDEX INDEX ix_document_chunks_embedding_hnsw"))
+            await db.commit()
+            hnsw_reindexed = True
+        except Exception as e:
+            logger.warning("HNSW index reindex skipped", error=str(e))
+            await db.rollback()
+
+    db.add(
+        AuditEvent(
+            id=str(uuid.uuid4()),
+            user_id=current_user.id,
+            event_type="documents_reindex_all",
+            resource_type="document",
+            resource_id="all",
+            details={
+                "total_documents": len(docs),
+                "reindexed": reindexed,
+                "skipped": skipped,
+                "failed": failed,
+                "target_embedding_model": target_model,
+                "embedding_type": embedder.embedding_type,
+                "hnsw_reindexed": hnsw_reindexed,
+                "force": force,
+            },
+            ip_address=get_client_ip(request),
+        )
+    )
+    await db.commit()
+
+    return {
+        "total_documents": len(docs),
+        "reindexed": reindexed,
+        "skipped": skipped,
+        "failed": failed,
+        "target_embedding_model": target_model,
+        "embedding_type": embedder.embedding_type,
+        "hnsw_reindexed": hnsw_reindexed,
+    }
 
 
 @router.get("/{document_id}", response_model=DocumentResponse, summary="Get document metadata")

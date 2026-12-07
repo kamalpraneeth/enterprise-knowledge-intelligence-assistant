@@ -95,10 +95,17 @@ export default function SettingsPage() {
                 <span className="text-slate-400">Active LLM Model</span>
                 <span className="font-mono text-blue-300">{sysStatus.llm_model}</span>
               </div>
-              <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex justify-between">
+              <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex justify-between gap-2">
                 <span className="text-slate-400">Embedding Engine</span>
-                <span className="font-mono text-white">
+                <span className="font-mono text-white text-right">
                   {sysStatus.embedding_model} ({sysStatus.embedding_dimension}d)
+                  <span className="block text-[10px] text-slate-400 font-sans mt-0.5">
+                    {sysStatus.embedding_type === 'dense_neural'
+                      ? 'Dense Neural Semantic Embeddings'
+                      : sysStatus.embedding_type === 'feature_hashing'
+                        ? 'Signed BLAKE2b Feature Hashing (Local Fallback)'
+                        : sysStatus.embedding_type || 'Active Vector Provider'}
+                  </span>
                 </span>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex justify-between">

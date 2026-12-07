@@ -9,3 +9,7 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 "tests/test_evaluation_runner.py" = ["E402"]
 "migrations/*" = ["E402", "W291", "W293"]
+
+[tool.coverage.run]
+source = ["app"]
+concurrency = ["thread", "greenlet"]

@@ -31,6 +31,7 @@ class EmbeddingProvider(ABC):
     """Abstract embedding provider interface."""
 
     provider_name: str = "abstract"
+    embedding_type: str = "unknown"  # dense_neural | feature_hashing | test_deterministic
 
     @property
     @abstractmethod
@@ -41,6 +42,10 @@ class EmbeddingProvider(ABC):
     @abstractmethod
     def dimension(self) -> int:
         ...
+
+    @property
+    def description(self) -> str:
+        return f"{self.provider_name} ({self.embedding_type})"
 
     @abstractmethod
     async def embed_text(self, text: str) -> List[float]:
@@ -58,9 +63,14 @@ class EmbeddingProvider(ABC):
 
 
 class GeminiEmbeddingProvider(EmbeddingProvider):
-    """Google Gemini free-tier embedding provider using the official google-genai SDK."""
+    """Google Gemini free-tier dense neural semantic embedding provider via official google-genai SDK."""
 
     provider_name = "gemini"
+    embedding_type = "dense_neural"
+
+    @property
+    def description(self) -> str:
+        return f"Dense neural semantic embeddings via Google Gemini ({self._model}, {self._dim}d)"
 
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None, dim: Optional[int] = None):
         from google import genai
@@ -126,9 +136,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
 
 class HuggingFaceEmbeddingProvider(EmbeddingProvider):
-    """Zero-RAM Hugging Face Inference API embedding provider (768 dims via BAAI/bge-base-en-v1.5)."""
+    """Zero-RAM Hugging Face Inference API dense neural semantic embedding provider (768 dims via BAAI/bge-base-en-v1.5)."""
 
     provider_name = "huggingface"
+    embedding_type = "dense_neural"
+
+    @property
+    def description(self) -> str:
+        return f"Dense neural semantic embeddings via Hugging Face Inference API ({self._model}, {self._dim}d)"
 
     def __init__(self, api_token: Optional[str] = None, model: Optional[str] = None, dim: Optional[int] = None):
         self._token = (api_token or settings.HF_API_TOKEN or "").strip()
@@ -185,12 +200,24 @@ class HuggingFaceEmbeddingProvider(EmbeddingProvider):
 
 class LocalHashedSemanticProvider(EmbeddingProvider):
     """
-    Lightweight, deterministic 768-dim signed feature-hashing embedding over word unigrams,
-    bigrams, and character trigrams (subword morphological similarity).
-    Zero ML RAM footprint, 100% deterministic, zero NaN/Inf, pairs with PostgreSQL FTS.
+    Lightweight, deterministic 768-dim signed BLAKE2b feature-hashing projection over
+    word unigrams, 4-char prefixes, character trigrams, and word bigrams.
+
+    IMPORTANT: This is lexical/subword feature hashing, NOT dense neural semantic embeddings.
+    It provides zero ML RAM footprint and deterministic offline fallback when paired with
+    PostgreSQL GIN full-text search via RRF; configure GOOGLE_API_KEY (gemini-embedding-001)
+    or HF_API_TOKEN (BAAI/bge-base-en-v1.5) for genuine dense neural semantic embeddings.
     """
 
     provider_name = "local_tfidf"
+    embedding_type = "feature_hashing"
+
+    @property
+    def description(self) -> str:
+        return (
+            f"Deterministic {self._dim}-dim signed BLAKE2b n-gram feature hashing "
+            "(lexical/subword fallback; not dense neural semantic embeddings)"
+        )
 
     _STOP = frozenset({
         "the", "and", "for", "that", "with", "this", "from", "are", "was",
@@ -251,6 +278,11 @@ class FakeEmbeddingProvider(EmbeddingProvider):
     """
 
     provider_name = "fake"
+    embedding_type = "test_deterministic"
+
+    @property
+    def description(self) -> str:
+        return f"Deterministic SHA-256 test vectors ({self._dim}d, unit tests only)"
 
     def __init__(self, dim: int = 768):
         self._dim = dim

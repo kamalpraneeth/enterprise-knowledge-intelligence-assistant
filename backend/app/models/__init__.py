@@ -1,4 +1,4 @@
-﻿"""
+"""
 Register all SQLAlchemy ORM models so Base.metadata and Alembic autogenerate
 discover every table reliably.
 """

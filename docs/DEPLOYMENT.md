@@ -12,7 +12,7 @@ This guide documents EKIA's verified **$0/month free-tier production architectur
 | **Backend API** | **Render Free Web Service** (FastAPI + LangGraph) | 512 MB RAM (~118 MB RSS measured), 1 Uvicorn worker, auto-sleep after 15m idle, auto-runs `alembic upgrade head` on start |
 | **Database & Vectors** | **Neon PostgreSQL 16 + `pgvector`** (Free) | 0.5 GB storage, 100 CU-hours/mo, scale-to-zero, HNSW cosine index + GIN full-text index, persistent document `raw_text` surviving Render ephemeral disk wipes |
 | **Primary LLM** | **Groq Cloud Free Tier** | `llama-3.3-70b-versatile` primary + `llama-3.1-8b-instant` automatic 429 fallback, DB-backed daily request/token quota caps |
-| **Embeddings** | **Decoupled 0 MB Local ML RAM** | Google Gemini Free Tier (`gemini-embedding-001`) if `GOOGLE_API_KEY` set, Hugging Face Inference API if `HF_API_TOKEN` set, or built-in deterministic 768-dim `LocalHashedSemanticProvider` |
+| **Embeddings** | **Decoupled 0 MB Local ML RAM** | Google Gemini Free Tier dense neural embeddings (`gemini-embedding-001`, 768d) if `GOOGLE_API_KEY` set, Hugging Face Inference API dense neural embeddings (`BAAI/bge-base-en-v1.5`) if `HF_API_TOKEN` set, or built-in deterministic 768-dim signed BLAKE2b n-gram feature hashing (`LocalHashedSemanticProvider`, local lexical/subword fallback — not dense neural) |
 | **CI/CD** | **GitHub Actions** (Public Repo) | Unlimited free CI minutes running Ruff, Pytest, PostgreSQL 16 + pgvector migration checks, Vitest, ESLint, Next.js build, and Docker validation |
 
 ---

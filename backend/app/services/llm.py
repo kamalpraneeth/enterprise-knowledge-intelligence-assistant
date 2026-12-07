@@ -7,6 +7,7 @@ Retry-After rate-limit handling, fallback model switching, and token usage track
 import asyncio
 from dataclasses import dataclass, field
 import json
+import re
 import time
 from abc import ABC, abstractmethod
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -106,6 +107,34 @@ class LLMProvider(ABC):
         }
 
 
+def normalize_llm_text(text: str) -> str:
+    """
+    Normalize non-standard Unicode typography emitted by open-weight reasoning models
+    (e.g. narrow no-break spaces U+202F, non-breaking hyphens U+2011, fullwidth
+    lenticular citation brackets 【Source N】) into clean ASCII punctuation & brackets.
+    """
+    if not text:
+        return ""
+    replacements = {
+        "\u202f": " ",  # narrow no-break space
+        "\u00a0": " ",  # non-breaking space
+        "\u2009": " ",  # thin space
+        "\u2010": "-",  # hyphen
+        "\u2011": "-",  # non-breaking hyphen
+        "\u2012": "-",  # figure dash
+        "\u2013": "-",  # en dash
+        "\u2018": "'",  # left single curly quote
+        "\u2019": "'",  # right single curly quote
+        "\u201c": '"',  # left double curly quote
+        "\u201d": '"',  # right double curly quote
+    }
+    for src, dst in replacements.items():
+        text = text.replace(src, dst)
+    # Normalize 【Source N】 -> [Source N]
+    text = re.sub(r"【\s*Source\s+(\d+)\s*】", r"[Source \1]", text, flags=re.IGNORECASE)
+    return text.strip()
+
+
 def _build_chat_messages(
     prompt: str,
     system_prompt: Optional[str] = None,
@@ -195,12 +224,19 @@ class GroqLLMProvider(LLMProvider):
             for attempt in range(1, settings.LLM_MAX_RETRIES + 1):
                 t0 = time.perf_counter()
                 try:
+                    effective_max_tokens = (
+                        max(token_limit, 256)
+                        if model_candidate.startswith("openai/gpt-oss")
+                        else token_limit
+                    )
                     kwargs: Dict[str, Any] = {
                         "model": model_candidate,
                         "messages": chat_messages,
                         "temperature": settings.LLM_TEMPERATURE,
-                        "max_tokens": token_limit,
+                        "max_tokens": effective_max_tokens,
                     }
+                    if model_candidate.startswith("openai/gpt-oss"):
+                        kwargs["extra_body"] = {"reasoning_effort": "low"}
                     if response_format:
                         kwargs["response_format"] = response_format
                     if tools:
@@ -213,7 +249,7 @@ class GroqLLMProvider(LLMProvider):
                     )
                     elapsed_ms = (time.perf_counter() - t0) * 1000
                     choice = resp.choices[0].message
-                    text = (choice.content or "").strip()
+                    text = normalize_llm_text(choice.content or "")
 
                     parsed_tool_calls: List[Dict[str, Any]] = []
                     if getattr(choice, "tool_calls", None):
@@ -315,17 +351,24 @@ class GroqLLMProvider(LLMProvider):
         last_err: Optional[Exception] = None
         for model_candidate in models_to_try:
             try:
-                stream = await self._client.chat.completions.create(
-                    model=model_candidate,
-                    messages=chat_messages,
-                    temperature=settings.LLM_TEMPERATURE,
-                    max_tokens=token_limit,
-                    stream=True,
-                )
+                stream_kwargs: Dict[str, Any] = {
+                    "model": model_candidate,
+                    "messages": chat_messages,
+                    "temperature": settings.LLM_TEMPERATURE,
+                    "max_tokens": (
+                        max(token_limit, 256)
+                        if model_candidate.startswith("openai/gpt-oss")
+                        else token_limit
+                    ),
+                    "stream": True,
+                }
+                if model_candidate.startswith("openai/gpt-oss"):
+                    stream_kwargs["extra_body"] = {"reasoning_effort": "low"}
+                stream = await self._client.chat.completions.create(**stream_kwargs)
                 async for chunk in stream:
                     delta = chunk.choices[0].delta.content if chunk.choices else None
                     if delta:
-                        yield delta
+                        yield delta.replace("\u202f", " ").replace("\u00a0", " ").replace("\u2011", "-").replace("【", "[").replace("】", "]")
                 return
             except RateLimitError as e:
                 last_err = e
@@ -417,7 +460,7 @@ class GeminiLLMProvider(LLMProvider):
         try:
             resp = await asyncio.wait_for(asyncio.to_thread(_call), timeout=settings.LLM_TIMEOUT)
             elapsed_ms = (time.perf_counter() - t0) * 1000
-            text = (resp.text or "").strip()
+            text = normalize_llm_text(resp.text or "")
             usage = getattr(resp, "usage_metadata", None)
             p_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
             c_tok = int(getattr(usage, "candidates_token_count", 0) or 0)

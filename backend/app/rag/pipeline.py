@@ -121,16 +121,20 @@ def validate_citations(answer: str, chunks: List[RetrievedChunk]) -> Tuple[str, 
     cited: List[RetrievedChunk] = []
     seen: set[int] = set()
 
+    # Normalize any fullwidth lenticular brackets 【Source N】 and narrow spaces
+    normalized = answer.replace("\u202f", " ").replace("\u00a0", " ").replace("\u2011", "-")
+    normalized = re.sub(r"【\s*Source\s+(\d+)\s*】", r"[Source \1]", normalized, flags=re.IGNORECASE)
+
     def _replace_marker(match: re.Match) -> str:
         num = int(match.group(1))
         if 1 <= num <= max_idx:
             if num not in seen:
                 seen.add(num)
                 cited.append(chunks[num - 1])
-            return match.group(0)
+            return f"[Source {num}]"
         return ""
 
-    cleaned_answer = re.sub(r"\[Source\s+(\d+)\]", _replace_marker, answer, flags=re.IGNORECASE)
+    cleaned_answer = re.sub(r"\[Source\s+(\d+)\]", _replace_marker, normalized, flags=re.IGNORECASE)
     cleaned_answer = re.sub(r"\s{2,}", " ", cleaned_answer).strip()
 
     if is_refusal_response(cleaned_answer):

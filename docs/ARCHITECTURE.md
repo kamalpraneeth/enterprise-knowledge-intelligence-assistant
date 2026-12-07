@@ -10,7 +10,7 @@ flowchart TB
         Browser["Next.js 16 + React 19 + Tailwind CSS v4 (Vercel Hobby)"]
     end
 
-    subgraph Backend["FastAPI Backend (Render Free Web Service, ~118 MB RSS)"]
+    subgraph Backend["FastAPI Backend (Render Free Web Service, 121 MB startup / 150 MB peak RSS)"]
         API["REST & SSE API Routers (10 Routers)"]
         Auth["PyJWT Auth + Demo Sessions + Proxy-Aware Rate Limiter"]
         Quota["DB-Backed Daily Quota Enforcer"]
@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph Data["Managed Data & AI Providers ($0/mo Free Tier)"]
         Neon["Neon PostgreSQL 16 + pgvector (HNSW + GIN Indexes)"]
-        Groq["Groq Cloud API (llama-3.3-70b-versatile + llama-3.1-8b-instant fallback)"]
+        Groq["Groq Cloud API (openai/gpt-oss-120b + qwen/qwen3.8-27b fallback)"]
         Emb["Decoupled Embeddings (Gemini / HuggingFace / Local 768d Signed N-Gram)"]
     end
 

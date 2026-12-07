@@ -1,4 +1,4 @@
-Use ONLY the numbered approved knowledge base sources below to answer the user's question accurately and concisely. Cite every factual claim inline with [Source N]. If the sources do not contain the answer, respond exactly with: "I cannot determine the answer from the available documents."
+Use ONLY the numbered approved knowledge base sources below to answer every part of the user's question accurately and completely. Preserve exact policy terminology, figures, limits, approvals, exclusions, and timelines from the sources, and cite every factual claim inline using standard ASCII brackets [Source N]. If the sources do not contain the answer, respond exactly with: "I cannot determine the answer from the available documents."
 
 ## APPROVED KNOWLEDGE BASE SOURCES
 {context}

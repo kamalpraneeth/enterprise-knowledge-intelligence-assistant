@@ -34,7 +34,7 @@ stateDiagram-v2
    - Enforces per-tool RBAC via `TOOL_ALLOWED_ROLES` (public `demo` users are strictly blocked from write tools).
    - Enforces **Human-in-the-Loop (HITL) approval gating** for tools in `TOOL_REQUIRES_APPROVAL` (`create_support_request`): persists an `AgentApproval` row in `PENDING` state and halts cleanly until a human approves via `POST /api/agents/approvals/{id}/approve` or rejects via `/reject`.
    - Validates all tool arguments via strict Pydantic schemas and logs every execution into `tool_executions`.
-4. **`generate`**: Synthesizes a concise, grounded answer via Groq (`llama-3.3-70b-versatile` with automatic `llama-3.1-8b-instant` fallback on 429), validates `[Source N]` citations, strips any out-of-range references, and tracks real token usage (`prompt_tokens`, `completion_tokens`, `total_tokens`).
+4. **`generate`**: Synthesizes a grounded answer via Groq (`openai/gpt-oss-120b` with automatic `qwen/qwen3.8-27b` fallback on 429), normalizes typography & brackets, validates `[Source N]` citations, strips any out-of-range references, and tracks real token usage (`prompt_tokens`, `completion_tokens`, `total_tokens`).
 5. **`guardrail`**: Checks the draft for empty output or accidental secret/token patterns (`gsk_...`, `AIza...`, private key blocks) and enforces refusal/citation consistency.
 6. **`fallback`**: Returns the standardized insufficient-evidence refusal message with zero citations.
 

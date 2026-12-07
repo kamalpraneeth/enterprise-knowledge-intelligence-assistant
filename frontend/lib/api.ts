@@ -70,12 +70,12 @@ async function request<T>(
 
 export const api = {
   health: {
-    check: () => request<{ status: string; service: string; version: string }>('/health', { timeoutMs: 25000 }),
-    ready: () => request<{ status: string; database: string }>('/ready', { timeoutMs: 25000 }),
+    check: () => request<{ status: string; service: string; version: string }>('/health', { timeoutMs: 65000 }),
+    ready: () => request<{ status: string; database: string }>('/ready', { timeoutMs: 65000 }),
   },
 
   system: {
-    status: () => request<SystemStatus>('/api/system/status', { timeoutMs: 25000 }),
+    status: () => request<SystemStatus>('/api/system/status', { timeoutMs: 65000 }),
   },
 
   auth: {
@@ -83,15 +83,18 @@ export const api = {
       request<AuthTokenResponse>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
+        timeoutMs: 65000,
       }),
     register: (email: string, full_name: string, password: string) =>
       request<AuthTokenResponse>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({ email, full_name, password }),
+        timeoutMs: 65000,
       }),
     demoSession: () =>
       request<AuthTokenResponse>('/api/auth/demo-session', {
         method: 'POST',
+        timeoutMs: 65000,
       }),
     refresh: (refresh_token: string) =>
       request<AuthTokenResponse>('/api/auth/refresh', {

@@ -51,12 +51,16 @@ def run_e2e(base_url: str, screenshot_dir: Path | None = None) -> int:
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / "01_landing_live.png"), full_page=False)
 
-        # 2. Launch Instant Public Demo (no credentials required)
+        # 2. Launch Instant Public Demo (no credentials required; allow Render cold-start wake)
         print("[2/9] Launching Instant Public Demo session...")
         page.get_by_role("button", name="Launch Live Demo (No Sign-Up)").click()
-        page.wait_for_url("**/dashboard", timeout=30000)
-        page.wait_for_selector("text=Authorized Knowledge Base", timeout=20000)
+        page.wait_for_url("**/dashboard", timeout=75000)
+        page.wait_for_selector("text=Authorized Knowledge Base", timeout=30000)
         page.wait_for_timeout(1200)
+        # Verify session survives hard refresh (Zustand rehydration check)
+        page.reload(wait_until="networkidle", timeout=30000)
+        page.wait_for_selector("text=Authorized Knowledge Base", timeout=20000)
+        page.wait_for_timeout(800)
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / "02_dashboard_overview.png"), full_page=False)
 
@@ -97,8 +101,11 @@ def run_e2e(base_url: str, screenshot_dir: Path | None = None) -> int:
             "What is the domestic daily meal allowance and dinner cap?"
         )
         page.get_by_role("button", name="Ask").click()
-        page.wait_for_selector("text=Agent Trace", timeout=45000)
-        page.wait_for_timeout(500)
+        page.wait_for_selector("text=Agent Trace", timeout=60000)
+        page.wait_for_timeout(800)
+        # Verify grounded factual answer (not empty or generic mock)
+        chat_body = page.locator("main").inner_text()
+        assert "$50" in chat_body or "50" in chat_body, "Expected grounded meal cap ($50) in chat answer"
         # Expand citations and trace if present
         cit_btn = page.locator("button:has-text('Source Citation')").first
         if cit_btn.count() > 0:

@@ -201,10 +201,10 @@ async def test_groq_streaming_retries_errors_and_gemini_provider(monkeypatch: py
     assert msgs[-1] == {"role": "user", "content": "Follow up"}
 
     # Groq generate + response_format + tools + health_check
-    provider = GroqLLMProvider(api_key="gsk_test_fake_key_1234567890", model="llama-3.3-70b-versatile", fallback_model="llama-3.1-8b-instant")
-    assert provider.model_name == "llama-3.3-70b-versatile"
+    provider = GroqLLMProvider(api_key="gsk_test_fake_key_1234567890", model="openai/gpt-oss-120b", fallback_model="qwen/qwen3.8-27b")
+    assert provider.model_name == "openai/gpt-oss-120b"
     hc = await provider.health_check()
-    assert hc["configured"] is True and hc["fallback_model"] == "llama-3.1-8b-instant"
+    assert hc["configured"] is True and hc["fallback_model"] == "qwen/qwen3.8-27b"
 
     fake_resp = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}', tool_calls=[
@@ -235,7 +235,7 @@ async def test_groq_streaming_retries_errors_and_gemini_provider(monkeypatch: py
     err_404 = APIStatusError("model not found", response=httpx.Response(404, request=req), body=None)
     provider._client.chat.completions.create = AsyncMock(side_effect=[err_404, fake_resp])
     res_fb = await provider.generate_with_meta("Ping")
-    assert res_fb.model == "llama-3.1-8b-instant"
+    assert res_fb.model == "qwen/qwen3.8-27b"
 
     # Groq timeout + connection error retries -> LLMProviderError after exhaustion
     monkeypatch.setattr(settings, "LLM_MAX_RETRIES", 1)

@@ -44,11 +44,11 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://ekia_user:ekia_password@localhost:5432/ekia_db"
     SYNC_DATABASE_URL: str = "postgresql://ekia_user:ekia_password@localhost:5432/ekia_db"
 
-    # Primary LLM Provider (Groq Free Tier)
+    # Primary LLM Provider (Groq Free Tier — verified active production models)
     LLM_PROVIDER: str = "groq"  # groq | gemini | fake
     GROQ_API_KEY: str = ""
-    GROQ_MODEL: str = "llama-3.3-70b-versatile"
-    GROQ_FALLBACK_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
+    GROQ_FALLBACK_MODEL: str = "qwen/qwen3.8-27b"
 
     # Optional LLM / Free Embedding Provider (Google Gemini via google-genai)
     GOOGLE_API_KEY: str = ""
@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     AGENT_ORCHESTRATOR: str = "langgraph"  # langgraph | custom
     CHUNK_SIZE: int = 300
     CHUNK_OVERLAP: int = 50
-    TOP_K_RETRIEVAL: int = 4
+    TOP_K_RETRIEVAL: int = 6
     SIMILARITY_THRESHOLD: float = 0.30
     HYBRID_SEARCH_ENABLED: bool = True
     CONVERSATION_MEMORY_TURNS: int = 4

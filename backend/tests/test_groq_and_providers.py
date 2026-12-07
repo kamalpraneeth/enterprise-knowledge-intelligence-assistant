@@ -63,8 +63,8 @@ async def test_embedding_providers_zero_nan_and_semantic_signal():
 async def test_groq_provider_generation_usage_and_429_fallback():
     provider = GroqLLMProvider(
         api_key="gsk_test_fake_key_for_unit_tests_123456",
-        model="llama-3.3-70b-versatile",
-        fallback_model="llama-3.1-8b-instant",
+        model="openai/gpt-oss-120b",
+        fallback_model="qwen/qwen3.8-27b",
     )
 
     # 1. Standard successful completion with usage + tool_calls
@@ -94,7 +94,7 @@ async def test_groq_provider_generation_usage_and_429_fallback():
     res = await provider.generate_with_meta("What is the leave policy?")
     assert "20 days" in res.text
     assert res.provider == "groq"
-    assert res.model == "llama-3.3-70b-versatile"
+    assert res.model == "openai/gpt-oss-120b"
     assert res.total_tokens == 145
     assert res.tool_calls[0]["name"] == "lookup_policy_record"
 
@@ -106,7 +106,7 @@ async def test_groq_provider_generation_usage_and_429_fallback():
 
     async def fake_create(**kwargs):
         call_models.append(kwargs["model"])
-        if kwargs["model"] == "llama-3.3-70b-versatile":
+        if kwargs["model"] == "openai/gpt-oss-120b":
             req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
             resp = httpx.Response(429, headers={"retry-after": "0.01"}, request=req)
             raise RateLimitError("rate limit exceeded", response=resp, body={})
@@ -114,12 +114,38 @@ async def test_groq_provider_generation_usage_and_429_fallback():
 
     mock_client.chat.completions.create = AsyncMock(side_effect=fake_create)
     fallback_res = await provider.generate_with_meta("What is the travel cap?")
-    assert "llama-3.3-70b-versatile" in call_models
-    assert "llama-3.1-8b-instant" in call_models
-    assert fallback_res.model == "llama-3.1-8b-instant"
+    assert "openai/gpt-oss-120b" in call_models
+    assert "qwen/qwen3.8-27b" in call_models
+    assert fallback_res.model == "qwen/qwen3.8-27b"
 
 
 @pytest.mark.asyncio
 async def test_groq_provider_missing_key_raises_unavailable():
     with pytest.raises(LLMUnavailableError):
         GroqLLMProvider(api_key="")
+
+
+def test_normalize_llm_text_and_fullwidth_citations():
+    from app.rag.pipeline import validate_citations
+    from app.rag.prompts import RetrievedChunk
+    from app.services.llm import normalize_llm_text
+
+    raw = "AES\u2011256 encryption and 10\u202fdays paid leave \u3010Source\u202f1\u3011 [Source 99]."
+    norm = normalize_llm_text(raw)
+    assert "AES-256" in norm
+    assert "10 days" in norm
+    assert "[Source 1]" in norm
+
+    chunk = RetrievedChunk(
+        document_name="Policy.txt",
+        page_number=1,
+        section_title="Sec 1",
+        content="AES-256 encryption",
+        similarity_score=0.88,
+        chunk_id="c1",
+        document_id="d1",
+    )
+    cleaned, cited = validate_citations(raw, [chunk])
+    assert len(cited) == 1
+    assert "[Source 1]" in cleaned
+    assert "[Source 99]" not in cleaned

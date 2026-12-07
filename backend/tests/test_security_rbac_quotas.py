@@ -209,7 +209,7 @@ async def test_persistent_quota_enforcement_in_production_mode(
 
     # Record 2 demo requests -> hits demo per-session daily cap (429)
     for _ in range(2):
-        await record_llm_usage(db, demo_user.id, "groq", "llama-3.3-70b-versatile", "chat", 50, 50, 120.5)
+        await record_llm_usage(db, demo_user.id, "groq", "openai/gpt-oss-120b", "chat", 50, 50, 120.5)
     await db.commit()
 
     with pytest.raises(HTTPException) as demo_exc:
@@ -222,7 +222,7 @@ async def test_persistent_quota_enforcement_in_production_mode(
     assert emp_budget["remaining_global_requests"] == 3
 
     # Exceed global token budget -> 429
-    await record_llm_usage(db, employee_user.id, "groq", "llama-3.3-70b-versatile", "chat", 600, 400, 200.0)
+    await record_llm_usage(db, employee_user.id, "groq", "openai/gpt-oss-120b", "chat", 600, 400, 200.0)
     await db.commit()
     with pytest.raises(HTTPException) as tok_exc:
         await check_and_enforce_quota(db, employee_user)
@@ -232,7 +232,7 @@ async def test_persistent_quota_enforcement_in_production_mode(
     # Increase token budget but hit global daily request limit -> 429
     monkeypatch.setattr(settings, "GLOBAL_DAILY_TOKEN_LIMIT", 100000)
     for _ in range(2):
-        await record_llm_usage(db, employee_user.id, "groq", "llama-3.3-70b-versatile", "chat", 10, 10, 50.0)
+        await record_llm_usage(db, employee_user.id, "groq", "openai/gpt-oss-120b", "chat", 10, 10, 50.0)
     await db.commit()
     with pytest.raises(HTTPException) as req_exc:
         await check_and_enforce_quota(db, employee_user)
@@ -331,7 +331,7 @@ async def test_admin_metrics_roles_audit_filters_and_documents_reindex_all(
     assert "embedding_type" in force_res.json()
 
     # Seed real LLMUsageLog, ToolExecution, and AgentApproval rows to test /api/admin/metrics
-    await record_llm_usage(db, employee_user.id, "groq", "llama-3.3-70b-versatile", "chat", 120, 80, 310.0)
+    await record_llm_usage(db, employee_user.id, "groq", "openai/gpt-oss-120b", "chat", 120, 80, 310.0)
     db.add(
         ToolExecution(
             id=str(uuid.uuid4()),

@@ -1,169 +1,248 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
-import { useAuthStore } from '@/lib/auth-store';
 import {
-  Brain,
-  Shield,
-  Search,
-  FileText,
-  BarChart3,
   ArrowRight,
+  BarChart3,
+  Brain,
   Database,
-  Zap,
+  FileText,
+  GitBranch,
   Lock,
-  CheckCircle2,
+  Search,
+  Shield,
+  Sparkles,
+  Zap,
 } from 'lucide-react';
+import { api } from '@/lib/api';
+import { useAuthStore } from '@/lib/auth-store';
 
 const features = [
   {
     icon: Brain,
-    title: 'Generative AI Answers',
-    description: 'Google Gemini generates grounded answers from your enterprise documents with full source citations.',
+    title: 'Grounded Generative AI',
+    description:
+      'High-speed LLM inference via Groq generates source-grounded answers from authorized enterprise documents with validated citations.',
     color: 'text-blue-400',
     bg: 'bg-blue-500/10',
   },
   {
     icon: Search,
-    title: 'Vector Search (RAG)',
-    description: 'pgvector-powered semantic retrieval finds the most relevant passages from your knowledge base.',
+    title: 'Hybrid Semantic & Full-Text RAG',
+    description:
+      'PostgreSQL pgvector HNSW similarity fused with PostgreSQL full-text search via Reciprocal Rank Fusion (RRF) for high precision.',
     color: 'text-violet-400',
     bg: 'bg-violet-500/10',
   },
   {
+    icon: GitBranch,
+    title: 'LangGraph Agent Orchestration',
+    description:
+      'Stateful multi-node workflow graph with intent routing, allowlisted RBAC tools, Human-in-the-Loop approvals, and node execution traces.',
+    color: 'text-pink-400',
+    bg: 'bg-pink-500/10',
+  },
+  {
     icon: Shield,
-    title: 'Role-Based Access',
-    description: 'Admin, Knowledge Manager, and Employee roles with JWT authentication and audit logging.',
+    title: 'RBAC & Document-Level ACLs',
+    description:
+      'Role-scoped document isolation (public, internal, confidential, restricted), JWT authentication, rate limiting, and audit logs.',
     color: 'text-emerald-400',
     bg: 'bg-emerald-500/10',
   },
   {
     icon: FileText,
-    title: 'Document Ingestion',
-    description: 'Upload PDF, TXT, and DOCX files. Automatic extraction, chunking, and embedding generation.',
+    title: 'Persistent Document Ingestion',
+    description:
+      'Upload PDF, DOCX, TXT, Markdown, and CSV files with magic-byte validation, structure-aware chunking, and live chunk inspection.',
     color: 'text-amber-400',
     bg: 'bg-amber-500/10',
   },
   {
     icon: BarChart3,
-    title: 'AI Evaluation',
-    description: 'Measure retrieval precision, answer correctness, citation accuracy, and latency distribution.',
+    title: 'Empirical AI Evaluation',
+    description:
+      'Measure retrieval hit rate, Precision@K, MRR, groundedness, citation validity, refusal defense, and real latency end-to-end.',
     color: 'text-sky-400',
     bg: 'bg-sky-500/10',
-  },
-  {
-    icon: Zap,
-    title: 'Agentic Tool Calling',
-    description: 'Controlled tool execution with search, policy lookup, and support request creation.',
-    color: 'text-pink-400',
-    bg: 'bg-pink-500/10',
   },
 ];
 
 const techStack = [
-  'Google Gemini API', 'FastAPI', 'PostgreSQL + pgvector',
-  'LangChain', 'Next.js', 'Docker', 'JWT Auth', 'Alembic'
+  'Groq LLM Inference',
+  'LangGraph StateGraph',
+  'FastAPI',
+  'PostgreSQL 16 + pgvector',
+  'Next.js + React + TypeScript',
+  'Hybrid RRF Search',
+  'PyJWT + RBAC',
+  'Alembic Migrations',
 ];
 
 export default function LandingPage() {
   const router = useRouter();
   const token = useAuthStore((s) => s.token);
+  const setAuth = useAuthStore((s) => s.setAuth);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
 
   useEffect(() => {
     if (token) router.push('/dashboard');
   }, [token, router]);
 
+  const handleLaunchDemo = async () => {
+    setDemoLoading(true);
+    setDemoError(null);
+    try {
+      const res = await api.auth.demoSession();
+      setAuth(
+        res.access_token,
+        {
+          id: res.user_id,
+          email: res.email,
+          full_name: res.full_name,
+          role: res.role,
+        },
+        res.refresh_token || null
+      );
+      router.push('/dashboard');
+    } catch (err: unknown) {
+      setDemoError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to start public demo session. The backend may be waking up — please retry.'
+      );
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[hsl(222,47%,8%)] text-slate-100">
       {/* Nav */}
-      <nav className="border-b border-slate-800 bg-[hsl(222,47%,7%)]/80 backdrop-blur sticky top-0 z-50">
+      <nav className="border-b border-slate-800 bg-[hsl(222,47%,7%)]/85 backdrop-blur sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center shadow-md shadow-blue-600/30">
               <Brain className="w-5 h-5 text-white" />
             </div>
             <span className="font-bold text-lg tracking-tight">EKIA</span>
-          </div>
+          </Link>
+
           <div className="hidden md:flex items-center gap-6 text-sm text-slate-400">
-            <span>Features</span>
-            <span>Architecture</span>
-            <span>Pricing</span>
+            <a href="#features" className="hover:text-white transition-colors">
+              Features
+            </a>
+            <a href="#architecture" className="hover:text-white transition-colors">
+              Architecture
+            </a>
+            <a href="#demo" className="hover:text-white transition-colors">
+              Live Demo
+            </a>
           </div>
+
           <div className="flex items-center gap-3">
             <Link
               href="/auth/login"
-              className="text-sm text-slate-300 hover:text-white transition-colors px-4 py-2"
+              className="text-sm text-slate-300 hover:text-white transition-colors px-3 py-2"
             >
               Sign In
             </Link>
-            <Link
-              href="/auth/register"
-              className="text-sm bg-blue-600 hover:bg-blue-500 text-white rounded-lg px-4 py-2 transition-colors font-medium"
+            <button
+              type="button"
+              onClick={handleLaunchDemo}
+              disabled={demoLoading}
+              className="text-sm bg-blue-600 hover:bg-blue-500 text-white rounded-lg px-4 py-2 transition-colors font-medium disabled:opacity-60"
             >
-              Get Started
-            </Link>
+              {demoLoading ? 'Launching...' : 'Try Live Demo'}
+            </button>
           </div>
         </div>
       </nav>
 
       {/* Hero */}
-      <section className="max-w-7xl mx-auto px-6 pt-24 pb-20 text-center">
+      <section className="max-w-7xl mx-auto px-6 pt-20 pb-20 text-center">
         <div className="inline-flex items-center gap-2 bg-blue-500/10 border border-blue-500/20 rounded-full px-4 py-1.5 text-blue-400 text-sm mb-8">
-          <Zap className="w-3.5 h-3.5" />
-          Enterprise AI · Hi-Tech · Decision Science
+          <Sparkles className="w-3.5 h-3.5" />
+          Hybrid RAG · LangGraph Agents · Document-Level RBAC
         </div>
-        <h1 className="text-5xl md:text-6xl font-bold tracking-tight mb-6 leading-tight">
-          Turn Your Documents
+        <h1 className="text-4xl sm:text-5xl md:text-6xl font-bold tracking-tight mb-6 leading-tight">
+          Enterprise Knowledge
           <br />
-          <span className="gradient-text">Into Intelligence</span>
+          <span className="gradient-text">Intelligence Assistant</span>
         </h1>
-        <p className="text-slate-400 text-xl max-w-2xl mx-auto mb-10 leading-relaxed">
-          Enterprise Knowledge Intelligence Assistant — find answers, get insights, 
-          and automate knowledge workflows with Generative AI and RAG.
+        <p className="text-slate-400 text-lg sm:text-xl max-w-2xl mx-auto mb-10 leading-relaxed">
+          Search enterprise policies, verify exact source citations, orchestrate governed LangGraph
+          agent workflows, and monitor RAG quality with zero fabricated outputs.
         </p>
+
+        {demoError && (
+          <div className="max-w-xl mx-auto mb-6 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-sm">
+            {demoError}
+          </div>
+        )}
+
         <div className="flex items-center justify-center gap-4 flex-wrap">
-          <Link
-            href="/auth/register"
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-6 py-3 font-semibold transition-colors"
+          <button
+            type="button"
+            onClick={handleLaunchDemo}
+            disabled={demoLoading}
+            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-6 py-3.5 font-semibold transition-colors shadow-lg shadow-blue-600/25 disabled:opacity-60"
           >
-            Get Started
-            <ArrowRight className="w-4 h-4" />
-          </Link>
+            {demoLoading ? (
+              <>
+                <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                <span>Starting Demo Workspace...</span>
+              </>
+            ) : (
+              <>
+                <Zap className="w-4 h-4" />
+                <span>Launch Live Demo (No Sign-Up)</span>
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
+          </button>
+
           <Link
             href="/auth/login"
-            className="flex items-center gap-2 border border-slate-700 hover:border-slate-500 text-slate-300 rounded-xl px-6 py-3 font-semibold transition-colors"
+            className="flex items-center gap-2 border border-slate-700 hover:border-slate-500 text-slate-300 hover:text-white rounded-xl px-6 py-3.5 font-semibold transition-colors"
           >
-            Watch Demo
+            Sign In to Account
           </Link>
         </div>
-        <div className="flex items-center justify-center gap-8 mt-12 text-sm text-slate-500">
+
+        <p className="text-xs text-slate-500 mt-4">
+          Instant isolated read-only demo session preloaded with synthetic sample enterprise documents.
+        </p>
+
+        <div className="flex items-center justify-center flex-wrap gap-6 sm:gap-8 mt-12 text-sm text-slate-400">
           <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4" />
-            Secure & Private
+            <Lock className="w-4 h-4 text-blue-400" />
+            JWT + Document ACLs
           </div>
           <div className="flex items-center gap-2">
-            <FileText className="w-4 h-4" />
-            Source Citations
+            <FileText className="w-4 h-4 text-emerald-400" />
+            Verified Source Citations
           </div>
           <div className="flex items-center gap-2">
-            <Shield className="w-4 h-4" />
-            Role-Based Access
+            <GitBranch className="w-4 h-4 text-purple-400" />
+            LangGraph HITL Approvals
           </div>
           <div className="flex items-center gap-2">
-            <Database className="w-4 h-4" />
-            Enterprise Ready
+            <Database className="w-4 h-4 text-amber-400" />
+            PostgreSQL + pgvector HNSW
           </div>
         </div>
       </section>
 
       {/* Features */}
-      <section className="max-w-7xl mx-auto px-6 py-20">
+      <section id="features" className="max-w-7xl mx-auto px-6 py-20 border-t border-slate-800/70">
         <div className="text-center mb-16">
-          <h2 className="text-3xl font-bold mb-4">Everything You Need</h2>
-          <p className="text-slate-400 text-lg">
-            A complete production-grade RAG system built for enterprise requirements.
+          <h2 className="text-3xl font-bold mb-4">Core Platform Capabilities</h2>
+          <p className="text-slate-400 text-lg max-w-2xl mx-auto">
+            Engineered for verifiable answers, controlled agentic actions, and transparent evaluation.
           </p>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -172,24 +251,34 @@ export default function LandingPage() {
               key={feature.title}
               className="bg-[hsl(222,47%,11%)] border border-slate-800 rounded-2xl p-6 card-hover"
             >
-              <div className={`w-12 h-12 rounded-xl ${feature.bg} flex items-center justify-center mb-4`}>
+              <div
+                className={`w-12 h-12 rounded-xl ${feature.bg} flex items-center justify-center mb-4`}
+              >
                 <feature.icon className={`w-6 h-6 ${feature.color}`} />
               </div>
-              <h3 className="font-semibold text-lg mb-2">{feature.title}</h3>
+              <h3 className="font-semibold text-lg mb-2 text-white">{feature.title}</h3>
               <p className="text-slate-400 text-sm leading-relaxed">{feature.description}</p>
             </div>
           ))}
         </div>
       </section>
 
-      {/* Tech Stack */}
-      <section className="max-w-7xl mx-auto px-6 py-16 border-t border-slate-800">
-        <p className="text-center text-slate-500 text-sm mb-8">Built with enterprise-grade technology</p>
+      {/* Architecture */}
+      <section
+        id="architecture"
+        className="max-w-7xl mx-auto px-6 py-16 border-t border-slate-800/70"
+      >
+        <div className="text-center mb-10">
+          <h2 className="text-2xl font-bold mb-3">Verified Production Architecture</h2>
+          <p className="text-slate-400 text-sm max-w-xl mx-auto">
+            Every component listed below is actively implemented and connected end-to-end.
+          </p>
+        </div>
         <div className="flex flex-wrap items-center justify-center gap-3">
           {techStack.map((tech) => (
             <span
               key={tech}
-              className="bg-slate-800/60 border border-slate-700 text-slate-300 rounded-lg px-4 py-2 text-sm"
+              className="bg-slate-800/60 border border-slate-700 text-slate-200 rounded-lg px-4 py-2 text-sm font-medium"
             >
               {tech}
             </span>
@@ -198,36 +287,38 @@ export default function LandingPage() {
       </section>
 
       {/* CTA */}
-      <section className="max-w-7xl mx-auto px-6 py-20">
-        <div className="bg-gradient-to-r from-blue-600/20 to-violet-600/20 border border-blue-500/20 rounded-3xl p-12 text-center">
-          <h2 className="text-3xl font-bold mb-4">Ready to Get Started?</h2>
-          <p className="text-slate-400 mb-8">
-            Create a free account and upload your first document in minutes.
+      <section id="demo" className="max-w-7xl mx-auto px-6 py-20">
+        <div className="bg-gradient-to-r from-blue-600/20 to-violet-600/20 border border-blue-500/20 rounded-3xl p-10 sm:p-12 text-center">
+          <h2 className="text-3xl font-bold mb-4">Explore the Live Workspace</h2>
+          <p className="text-slate-300 mb-8 max-w-xl mx-auto">
+            Query synthetic HR, Finance, IT Security, and Operations policies using real Hybrid RAG
+            and inspect LangGraph agent traces instantly.
           </p>
-          <div className="flex items-center justify-center gap-4">
+          <div className="flex items-center justify-center gap-4 flex-wrap">
+            <button
+              type="button"
+              onClick={handleLaunchDemo}
+              disabled={demoLoading}
+              className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-8 py-3 font-semibold transition-colors disabled:opacity-60"
+            >
+              {demoLoading ? 'Starting Session...' : 'Launch Instant Demo'}
+            </button>
             <Link
               href="/auth/register"
-              className="bg-blue-600 hover:bg-blue-500 text-white rounded-xl px-8 py-3 font-semibold transition-colors"
+              className="border border-slate-600 hover:border-slate-400 text-slate-200 rounded-xl px-8 py-3 font-semibold transition-colors"
             >
               Create Account
             </Link>
-            <Link
-              href="/auth/login"
-              className="border border-slate-600 hover:border-slate-400 text-slate-300 rounded-xl px-8 py-3 font-semibold transition-colors"
-            >
-              Sign In
-            </Link>
           </div>
-          <p className="text-slate-600 text-xs mt-6">
-            Portfolio demonstration — not a certified enterprise security product.
-            See README for setup instructions.
-          </p>
         </div>
       </section>
 
       {/* Footer */}
-      <footer className="border-t border-slate-800 py-8 text-center text-slate-600 text-sm">
-        <p>© 2024 EKIA Portfolio Project · Built with FastAPI, Next.js, Google Gemini & pgvector</p>
+      <footer className="border-t border-slate-800 py-8 text-center text-slate-500 text-sm px-6">
+        <p>
+          Enterprise Knowledge Intelligence Assistant (EKIA) · Built with FastAPI, LangGraph,
+          Groq, PostgreSQL + pgvector, and Next.js
+        </p>
       </footer>
     </div>
   );

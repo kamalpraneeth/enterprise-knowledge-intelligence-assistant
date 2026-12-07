@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Brain, Lock, Mail, User, AlertCircle, ArrowRight, Shield } from 'lucide-react';
+import { AlertCircle, ArrowRight, Brain, Lock, Mail, Shield, User } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/lib/auth-store';
 
@@ -23,39 +23,42 @@ export default function RegisterPage() {
     setError(null);
 
     if (password !== confirmPassword) {
-      setError('Passwords do not match');
+      setError('Passwords do not match.');
       return;
     }
 
     if (password.length < 8) {
-      setError('Password must be at least 8 characters long');
+      setError('Password must be at least 8 characters long.');
       return;
     }
 
     setLoading(true);
-
     try {
       const res = await api.auth.register(email, fullName, password);
-      setAuth(res.access_token, {
-        id: res.user_id,
-        email: res.email,
-        full_name: res.full_name,
-        role: res.role,
-      });
+      setAuth(
+        res.access_token,
+        {
+          id: res.user_id,
+          email: res.email,
+          full_name: res.full_name,
+          role: res.role,
+        },
+        res.refresh_token || null
+      );
       router.push('/dashboard');
     } catch (err: unknown) {
-      if (err instanceof Error) {
-        setError(err.message || 'Registration failed. Please try again.');
-      } else {
-        setError('An unexpected error occurred during registration.');
-      }
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Registration failed. Please try again or use Instant Public Demo.'
+      );
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[hsl(222,47%,8%)] flex flex-col justify-center py-12 sm:px-6 lg:px-8 text-slate-100">
+    <div className="min-h-screen bg-[hsl(222,47%,8%)] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8 text-slate-100">
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
         <Link href="/" className="inline-flex items-center gap-2 mb-4">
           <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
@@ -63,11 +66,9 @@ export default function RegisterPage() {
           </div>
           <span className="font-bold text-2xl tracking-tight">EKIA</span>
         </Link>
-        <h2 className="text-2xl font-bold tracking-tight text-white">
-          Create corporate account
-        </h2>
+        <h2 className="text-2xl font-bold tracking-tight text-white">Create an account</h2>
         <p className="mt-2 text-sm text-slate-400">
-          Get started with Enterprise Knowledge Intelligence Assistant
+          Enterprise Knowledge Intelligence Assistant
         </p>
       </div>
 
@@ -94,7 +95,7 @@ export default function RegisterPage() {
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Jane Doe"
+                  placeholder="Alex Morgan"
                   className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-slate-950/70 border border-slate-700/80 text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
                 />
               </div>
@@ -102,7 +103,7 @@ export default function RegisterPage() {
 
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
-                Corporate Email
+                Email Address
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
@@ -113,7 +114,7 @@ export default function RegisterPage() {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="jane.doe@company.com"
+                  placeholder="alex.morgan@organization.com"
                   className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-slate-950/70 border border-slate-700/80 text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition"
                 />
               </div>
@@ -157,15 +158,18 @@ export default function RegisterPage() {
               </div>
             </div>
 
-            <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs text-blue-300 flex items-start gap-2">
+            <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/20 text-xs text-blue-200 flex items-start gap-2">
               <Shield className="w-4 h-4 flex-shrink-0 mt-0.5 text-blue-400" />
-              <span>New registrations are assigned the <strong>Employee</strong> role by default. Admins can elevate permissions in the governance console.</span>
+              <span>
+                Self-registered accounts receive the standard <strong>Employee</strong> role with
+                access to public &amp; internal knowledge documents and HITL support workflows.
+              </span>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full mt-2 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-sm transition shadow-lg shadow-blue-600/25 disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full mt-2 flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium text-sm transition shadow-lg shadow-blue-600/25 disabled:opacity-50"
             >
               {loading ? (
                 <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -181,7 +185,7 @@ export default function RegisterPage() {
           <div className="mt-6 text-center text-xs text-slate-400">
             Already have an account?{' '}
             <Link href="/auth/login" className="text-blue-400 hover:text-blue-300 font-medium">
-              Sign in
+              Sign in or launch public demo
             </Link>
           </div>
         </div>

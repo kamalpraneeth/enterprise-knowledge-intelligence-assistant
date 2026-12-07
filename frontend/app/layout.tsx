@@ -7,8 +7,8 @@ const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 export const metadata: Metadata = {
   title: 'EKIA — Enterprise Knowledge Intelligence Assistant',
   description:
-    'AI-powered enterprise knowledge management with RAG, vector search, and secure document retrieval. Built on Google Gemini, FastAPI, and pgvector.',
-  keywords: ['enterprise AI', 'RAG', 'knowledge base', 'document search', 'Gemini'],
+    'Enterprise Generative AI platform featuring Hybrid RAG (PostgreSQL pgvector HNSW + Full-Text Search), LangGraph agentic workflows with HITL approvals, and document-level RBAC.',
+  keywords: ['enterprise AI', 'RAG', 'LangGraph', 'Groq', 'pgvector', 'knowledge intelligence'],
 };
 
 export default function RootLayout({
@@ -18,9 +18,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className="dark">
-      <body className={`${inter.variable} font-sans antialiased`}>
-        {children}
-      </body>
+      <body className={`${inter.variable} font-sans antialiased`}>{children}</body>
     </html>
   );
 }

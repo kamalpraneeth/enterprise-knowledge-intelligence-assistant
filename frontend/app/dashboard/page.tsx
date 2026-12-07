@@ -1,84 +1,117 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Header from '@/components/Header';
-import { useAuthStore } from '@/lib/auth-store';
-import { api, DocumentItem, EvaluationRun } from '@/lib/api';
 import {
-  FileText,
-  Search,
-  MessageSquare,
-  BarChart3,
-  Shield,
-  Layers,
+  AdminMetricsResponse,
+  api,
+  DocumentItem,
+  SystemStatus,
+} from '@/lib/api';
+import { useAuthStore } from '@/lib/auth-store';
+import {
+  AlertCircle,
   ArrowUpRight,
-  Sparkles,
+  BarChart3,
   CheckCircle2,
   Clock,
-  Cpu,
   Database,
-  Lock,
+  FileText,
+  GitBranch,
+  MessageSquare,
+  Search,
+  Shield,
 } from 'lucide-react';
 
 export default function DashboardOverview() {
   const { user, token } = useAuthStore();
-  const [docCount, setDocCount] = useState<number>(3);
+  const [metrics, setMetrics] = useState<AdminMetricsResponse | null>(null);
+  const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [recentDocs, setRecentDocs] = useState<DocumentItem[]>([]);
-  const [evalRuns, setEvalRuns] = useState<EvaluationRun[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!token) return;
-    Promise.allSettled([
-      api.documents.list(token, { page: 1, page_size: 5 }),
-      api.evaluations.list(token),
+    let active = true;
+    setLoading(true);
+    setError(null);
+
+    Promise.all([
+      api.admin.metrics(token),
+      api.documents.list(token, { page: 1, page_size: 6 }),
+      api.system.status(),
     ])
-      .then(([docsRes, evalsRes]) => {
-        if (docsRes.status === 'fulfilled') {
-          setDocCount(docsRes.value.total || 3);
-          setRecentDocs(docsRes.value.items || []);
-        }
-        if (evalsRes.status === 'fulfilled') {
-          setEvalRuns(evalsRes.value.items || []);
-        }
+      .then(([m, docs, sys]) => {
+        if (!active) return;
+        setMetrics(m);
+        setRecentDocs(docs.items || []);
+        setSysStatus(sys);
       })
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Failed to load workspace metrics.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [token]);
+
+  const latestEval = metrics?.latest_evaluation;
+  const citationAccuracyDisplay =
+    latestEval?.avg_citation_accuracy != null
+      ? `${(latestEval.avg_citation_accuracy * 100).toFixed(1)}%`
+      : 'No eval run yet';
+
+  const avgLatencyDisplay =
+    metrics?.llm_usage_today.avg_latency_ms != null
+      ? `${Math.round(metrics.llm_usage_today.avg_latency_ms)} ms`
+      : latestEval?.avg_latency_ms != null
+      ? `${Math.round(latestEval.avg_latency_ms)} ms`
+      : 'No traffic today';
 
   const kpis = [
     {
       label: 'Indexed Documents',
-      value: docCount.toString(),
-      sub: '3 company policies active',
-      change: '+100% demo data',
+      value: metrics ? String(metrics.documents.indexed) : '—',
+      sub: metrics
+        ? `${metrics.documents.total_chunks} indexed chunks · ${metrics.documents.total} total`
+        : 'Loading...',
       icon: FileText,
       color: 'text-blue-400',
       bg: 'bg-blue-500/10',
     },
     {
-      label: 'Citation Grounding Rate',
-      value: '98.4%',
-      sub: 'Hallucination defense active',
-      change: '+3.2% vs baseline',
+      label: 'Latest Citation Accuracy',
+      value: citationAccuracyDisplay,
+      sub: latestEval?.model_used
+        ? `Model: ${latestEval.model_used}`
+        : 'Run an evaluation to measure',
       icon: Shield,
       color: 'text-emerald-400',
       bg: 'bg-emerald-500/10',
     },
     {
-      label: 'Avg Response Latency',
-      value: '840 ms',
-      sub: 'Retrieval + generation',
-      change: '-120 ms optimized',
+      label: 'Avg Generation Latency',
+      value: avgLatencyDisplay,
+      sub: metrics
+        ? `${metrics.llm_usage_today.requests} / ${metrics.llm_usage_today.request_limit} daily AI calls`
+        : 'Loading...',
       icon: Clock,
       color: 'text-purple-400',
       bg: 'bg-purple-500/10',
     },
     {
-      label: 'Vector Embeddings',
-      value: '768-dim',
-      sub: 'Google Text-Embedding-004',
-      change: 'Cosine similarity',
+      label: 'Vector Index & Embeddings',
+      value: sysStatus ? `${sysStatus.embedding_dimension}-dim` : '—',
+      sub: sysStatus
+        ? `${sysStatus.embedding_model} · ${sysStatus.vector_index}`
+        : 'Detecting...',
       icon: Database,
       color: 'text-amber-400',
       bg: 'bg-amber-500/10',
@@ -89,29 +122,41 @@ export default function DashboardOverview() {
     <>
       <Header
         title="Knowledge Intelligence Overview"
-        subtitle={`Welcome back, ${user?.full_name || 'Enterprise Analyst'}`}
+        subtitle={`Signed in as ${user?.full_name || 'User'} (${user?.role?.replace('_', ' ')})`}
       />
 
-      <main className="p-8 max-w-7xl mx-auto space-y-8 flex-1">
-        {/* Banner */}
+      <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-8 flex-1">
+        {error && (
+          <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-start gap-3 text-rose-300 text-sm">
+            <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-rose-400" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Welcome Banner */}
         <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-blue-900/30 via-indigo-900/20 to-purple-900/30 border border-blue-500/20 p-6">
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <div className="flex items-center gap-2 mb-2">
-                <span className="text-xs uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
-                  Enterprise AI & Decision Science Platform
+              <div className="flex flex-wrap items-center gap-2 mb-2">
+                <span className="text-xs uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                  {sysStatus ? `${sysStatus.orchestrator.toUpperCase()} Orchestration` : 'Hybrid RAG'}
                 </span>
-                <span className="text-xs text-slate-400">Production RAG Architecture</span>
+                {sysStatus && (
+                  <span className="text-xs text-slate-300 font-mono">
+                    {sysStatus.llm_provider} / {sysStatus.llm_model}
+                  </span>
+                )}
               </div>
               <h2 className="text-xl font-bold text-white">
-                Enterprise Knowledge Intelligence Assistant (EKIA)
+                Enterprise Knowledge Intelligence Assistant
               </h2>
               <p className="text-sm text-slate-300 mt-1 max-w-2xl leading-relaxed">
-                Production-grade Generative AI system featuring semantic chunking, pgvector similarity search,
-                grounded generation with strict citations, and automated evaluation metrics.
+                Permission-aware Hybrid RAG (pgvector HNSW + PostgreSQL Full-Text Search + RRF),
+                governed LangGraph workflows with Human-in-the-Loop approvals, and verifiable
+                citation grounding.
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Link
                 href="/dashboard/chat"
                 className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-blue-600/30 transition"
@@ -120,17 +165,17 @@ export default function DashboardOverview() {
                 <span>Launch Chat</span>
               </Link>
               <Link
-                href="/dashboard/evaluations"
+                href="/dashboard/tools"
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-sm font-semibold flex items-center gap-2 transition"
               >
-                <BarChart3 className="w-4 h-4" />
-                <span>View Evals</span>
+                <GitBranch className="w-4 h-4" />
+                <span>Agent Workflows</span>
               </Link>
             </div>
           </div>
         </div>
 
-        {/* KPI Cards */}
+        {/* Live KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {kpis.map((kpi) => {
             const Icon = kpi.icon;
@@ -145,23 +190,23 @@ export default function DashboardOverview() {
                     <Icon className={`w-4 h-4 ${kpi.color}`} />
                   </div>
                 </div>
-                <div className="mt-4 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-white tracking-tight">{kpi.value}</span>
+                <div className="mt-4">
+                  <span className="text-2xl font-bold text-white tracking-tight">
+                    {loading ? '...' : kpi.value}
+                  </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-xs">
-                  <span className="text-slate-500">{kpi.sub}</span>
-                  <span className="text-emerald-400 font-medium">{kpi.change}</span>
+                <div className="mt-1.5 text-xs text-slate-400 truncate" title={kpi.sub}>
+                  {kpi.sub}
                 </div>
               </div>
             );
           })}
         </div>
 
-        {/* Quick Launch & System Status */}
+        {/* Workflows + Live System Telemetry */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Workflows Navigation */}
           <div className="lg:col-span-2 p-6 rounded-2xl bg-slate-900/70 border border-slate-800/80">
-            <h3 className="text-base font-semibold text-white mb-4">Core AI Workflows</h3>
+            <h3 className="text-base font-semibold text-white mb-4">Core Workflows</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Link
                 href="/dashboard/chat"
@@ -177,7 +222,8 @@ export default function DashboardOverview() {
                   Grounded Knowledge Chat
                 </h4>
                 <p className="text-xs text-slate-400 mt-1">
-                  Ask policy and enterprise questions with guaranteed citation grounding and confidence scoring.
+                  Multi-turn RAG &amp; LangGraph assistant with SSE streaming, validated citations,
+                  and execution traces.
                 </p>
               </Link>
 
@@ -192,10 +238,10 @@ export default function DashboardOverview() {
                   <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-purple-400 transition" />
                 </div>
                 <h4 className="font-semibold text-white text-sm group-hover:text-purple-400 transition">
-                  Document Ingestion & Chunking
+                  Knowledge Base &amp; Chunks
                 </h4>
                 <p className="text-xs text-slate-400 mt-1">
-                  Upload PDF, TXT, DOCX. Inspect extracted chunks, vector embeddings, and chunk metadata.
+                  Browse authorized documents, inspect real indexed chunks, and ingest PDF/DOCX/TXT/MD/CSV.
                 </p>
               </Link>
 
@@ -210,10 +256,11 @@ export default function DashboardOverview() {
                   <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-emerald-400 transition" />
                 </div>
                 <h4 className="font-semibold text-white text-sm group-hover:text-emerald-400 transition">
-                  Vector Retrieval Lab
+                  Hybrid Retrieval Lab
                 </h4>
                 <p className="text-xs text-slate-400 mt-1">
-                  Direct semantic query testing with cosine similarity rankings, chunk highlights, and Top-K tuning.
+                  Test dense vector vs. hybrid RRF retrieval with custom Top-K, thresholds, and
+                  category filters.
                 </p>
               </Link>
 
@@ -228,129 +275,149 @@ export default function DashboardOverview() {
                   <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-sky-400 transition" />
                 </div>
                 <h4 className="font-semibold text-white text-sm group-hover:text-sky-400 transition">
-                  RAG Quality Evaluation
+                  Empirical AI Evaluation
                 </h4>
                 <p className="text-xs text-slate-400 mt-1">
-                  Run 30-question standardized benchmark testing faithfulness, answer relevance, and context recall.
+                  Execute benchmark datasets against the live RAG pipeline and inspect real
+                  per-question metrics.
                 </p>
               </Link>
             </div>
           </div>
 
-          {/* Architecture Guardrails Card */}
-          <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800/80 flex flex-col justify-between">
+          {/* Live Governance & Telemetry */}
+          <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800/80 flex flex-col justify-between space-y-4">
             <div>
-              <h3 className="text-base font-semibold text-white mb-2">Security & Guardrails</h3>
-              <p className="text-xs text-slate-400 mb-4">
-                Enterprise policies and guardrail implementations configured in EKIA:
-              </p>
-              <div className="space-y-3">
-                <div className="flex items-start gap-3 p-2.5 rounded-lg bg-slate-950/40 border border-slate-800/70 text-xs">
+              <h3 className="text-base font-semibold text-white mb-2">Active Guardrails</h3>
+              <div className="space-y-2.5 text-xs">
+                <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/70">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
                   <div>
-                    <span className="font-semibold text-slate-200">Strict Grounding Prompt:</span>
-                    <p className="text-slate-400 mt-0.5">Answer strictly from retrieved context; explicit refusal on missing evidence.</p>
+                    <span className="font-semibold text-slate-200">Document-Level ACLs:</span>
+                    <p className="text-slate-400 mt-0.5">
+                      Retrieval and tools strictly filter documents by your role clearance.
+                    </p>
                   </div>
                 </div>
-
-                <div className="flex items-start gap-3 p-2.5 rounded-lg bg-slate-950/40 border border-slate-800/70 text-xs">
+                <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/70">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
                   <div>
-                    <span className="font-semibold text-slate-200">Mandatory Citations:</span>
-                    <p className="text-slate-400 mt-0.5">Every fact maps to document chunk ID, source filename, and passage snippet.</p>
+                    <span className="font-semibold text-slate-200">Citation Validation:</span>
+                    <p className="text-slate-400 mt-0.5">
+                      Out-of-range citation indices are stripped automatically; refusals return zero
+                      spurious sources.
+                    </p>
                   </div>
                 </div>
-
-                <div className="flex items-start gap-3 p-2.5 rounded-lg bg-slate-950/40 border border-slate-800/70 text-xs">
+                <div className="flex items-start gap-2.5 p-2.5 rounded-lg bg-slate-950/50 border border-slate-800/70">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
                   <div>
-                    <span className="font-semibold text-slate-200">Role-Based Access Control:</span>
-                    <p className="text-slate-400 mt-0.5">JWT token validation with Admin, Knowledge Manager, and Employee scopes.</p>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-3 p-2.5 rounded-lg bg-slate-950/40 border border-slate-800/70 text-xs">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <span className="font-semibold text-slate-200">Tool Calling Allowlist:</span>
-                    <p className="text-slate-400 mt-0.5">Sanitized Pydantic schemas prevent SQL injection and arbitrary command execution.</p>
+                    <span className="font-semibold text-slate-200">HITL Approvals Queue:</span>
+                    <p className="text-slate-400 mt-0.5">
+                      {metrics ? `${metrics.approvals.pending} pending action(s)` : 'Active'} —
+                      write actions require explicit human confirmation.
+                    </p>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-              <span>Audit Logging: Active</span>
-              <span className="text-emerald-400 font-semibold">Zero-Leak Mode</span>
-            </div>
+            {metrics && (
+              <div className="pt-3 border-t border-slate-800 space-y-1.5 text-[11px] text-slate-400">
+                <div className="flex justify-between">
+                  <span>Daily Token Budget</span>
+                  <span className="font-mono text-slate-200">
+                    {metrics.llm_usage_today.tokens.toLocaleString()} /{' '}
+                    {metrics.llm_usage_today.token_limit.toLocaleString()}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-blue-500 rounded-full"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        (metrics.llm_usage_today.tokens /
+                          Math.max(metrics.llm_usage_today.token_limit, 1)) *
+                          100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Ready Documents Preview */}
+        {/* Real Authorized Documents Preview */}
         <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800/80">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-base font-semibold text-white">Active Enterprise Documents</h3>
-              <p className="text-xs text-slate-400">Knowledge base ingested and chunked for vector retrieval</p>
+              <h3 className="text-base font-semibold text-white">Authorized Knowledge Base</h3>
+              <p className="text-xs text-slate-400">
+                Live documents accessible to your current role ({user?.role?.replace('_', ' ')})
+              </p>
             </div>
             <Link
               href="/dashboard/documents"
               className="text-xs font-semibold text-blue-400 hover:text-blue-300 flex items-center gap-1"
             >
-              <span>Manage Knowledge Base</span>
+              <span>Manage All</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Link>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-lg bg-blue-500/10 text-blue-400">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-semibold text-white">Employee Handbook 2024</h4>
-                  <p className="text-xs text-slate-400">HR, PTO, Remote Work, Benefits</p>
-                </div>
-              </div>
-              <div className="mt-3 flex items-center justify-between text-xs text-slate-400 border-t border-slate-800/80 pt-2.5">
-                <span>12 Chunks</span>
-                <span className="text-emerald-400 font-medium">Indexed</span>
-              </div>
+          {loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-28 rounded-xl bg-slate-950/50 border border-slate-800 animate-pulse"
+                />
+              ))}
             </div>
-
-            <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-lg bg-purple-500/10 text-purple-400">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-semibold text-white">Travel Reimbursement Policy</h4>
-                  <p className="text-xs text-slate-400">Per diem, airfare, meals, approvals</p>
-                </div>
-              </div>
-              <div className="mt-3 flex items-center justify-between text-xs text-slate-400 border-t border-slate-800/80 pt-2.5">
-                <span>10 Chunks</span>
-                <span className="text-emerald-400 font-medium">Indexed</span>
-              </div>
+          ) : recentDocs.length === 0 ? (
+            <div className="p-8 text-center rounded-xl bg-slate-950/40 border border-slate-800 text-sm text-slate-400">
+              No indexed documents are currently visible for your role.
             </div>
-
-            <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-lg bg-amber-500/10 text-amber-400">
-                  <FileText className="w-5 h-5" />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {recentDocs.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex flex-col justify-between"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="p-2.5 rounded-lg bg-blue-500/10 text-blue-400 flex-shrink-0">
+                      <FileText className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-semibold text-white truncate">
+                        {doc.title || doc.original_filename}
+                      </h4>
+                      <p className="text-xs text-slate-400 truncate mt-0.5">
+                        {doc.category || doc.file_type.toUpperCase()} · {doc.access_level}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between text-xs text-slate-400 border-t border-slate-800/80 pt-2.5">
+                    <span>{doc.chunk_count ?? 0} chunks</span>
+                    <span
+                      className={`font-medium capitalize ${
+                        doc.status === 'indexed'
+                          ? 'text-emerald-400'
+                          : doc.status === 'failed'
+                          ? 'text-rose-400'
+                          : 'text-amber-400'
+                      }`}
+                    >
+                      {doc.status}
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <h4 className="text-sm font-semibold text-white">IT Security & Use Policy</h4>
-                  <p className="text-xs text-slate-400">MFA, password rules, SOC-2, incidents</p>
-                </div>
-              </div>
-              <div className="mt-3 flex items-center justify-between text-xs text-slate-400 border-t border-slate-800/80 pt-2.5">
-                <span>14 Chunks</span>
-                <span className="text-emerald-400 font-medium">Indexed</span>
-              </div>
+              ))}
             </div>
-          </div>
+          )}
         </div>
       </main>
     </>

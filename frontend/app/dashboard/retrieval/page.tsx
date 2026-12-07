@@ -2,60 +2,24 @@
 
 import { useState } from 'react';
 import Header from '@/components/Header';
-import { useAuthStore } from '@/lib/auth-store';
 import { api, RetrievalResponse, RetrievalResultItem } from '@/lib/api';
-import {
-  Search,
-  Sliders,
-  Database,
-  Layers,
-  Sparkles,
-  ArrowRight,
-  FileText,
-  Clock,
-  Zap,
-} from 'lucide-react';
+import { useAuthStore } from '@/lib/auth-store';
+import { AlertCircle, ArrowRight, Clock, Database, Search, Sparkles } from 'lucide-react';
 
 export default function RetrievalLabPage() {
   const { token } = useAuthStore();
-  const [query, setQuery] = useState('What are the rules for submitting meal expenses during business travel?');
+  const [query, setQuery] = useState(
+    'What are the rules for meal expenses and per diem during business travel?'
+  );
   const [topK, setTopK] = useState(5);
+  const [threshold, setThreshold] = useState(0.3);
+  const [hybrid, setHybrid] = useState(true);
+  const [category, setCategory] = useState('');
   const [results, setResults] = useState<RetrievalResultItem[] | null>(null);
-  const [totalFound, setTotalFound] = useState<number>(0);
+  const [searchMode, setSearchMode] = useState<string>('');
   const [latencyMs, setLatencyMs] = useState<number>(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Pre-cooked demo results if offline or backend is idle
-  const mockResults: RetrievalResultItem[] = [
-    {
-      chunk_id: 'chk-fin-002',
-      document_id: 'doc-2',
-      document_name: 'ACME Travel & Reimbursement Policy (ACME-FIN-003)',
-      content:
-        'SECTION 4: MEAL EXPENSES AND PER DIEM. Employees traveling on approved corporate business are eligible for meal reimbursements up to the daily per diem cap of $85.00 for domestic travel. Itemized receipts are mandatory for any individual meal exceeding $25.00.',
-      similarity_score: 0.912,
-      page_number: 2,
-    },
-    {
-      chunk_id: 'chk-fin-003',
-      document_id: 'doc-2',
-      document_name: 'ACME Travel & Reimbursement Policy (ACME-FIN-003)',
-      content:
-        'SECTION 5: ALCOHOL AND EXCLUDED EXPENSES. Alcohol is strictly non-reimbursable unless part of an authorized client entertainment dinner with prior VP-level written approval. Room service convenience surcharges exceeding $15 are excluded.',
-      similarity_score: 0.843,
-      page_number: 3,
-    },
-    {
-      chunk_id: 'chk-hr-005',
-      document_id: 'doc-1',
-      document_name: 'ACME Employee Handbook v3.2',
-      content:
-        'SECTION 5: BUSINESS EXPENSES AND CORPORATE CREDIT CARDS. Employees who frequently travel are issued corporate credit cards. All expense reports must be submitted within 30 days of expense incurrence via the Concur portal.',
-      similarity_score: 0.779,
-      page_number: 5,
-    },
-  ];
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,18 +27,21 @@ export default function RetrievalLabPage() {
 
     setLoading(true);
     setError(null);
-    const start = performance.now();
 
     try {
-      const res: RetrievalResponse = await api.retrieval.search(token, query, topK);
-      setResults(res.results);
-      setTotalFound(res.total);
-      setLatencyMs(res.latency_ms || Math.round(performance.now() - start));
-    } catch {
-      // Graceful fallback to mock results for demonstration
-      setResults(mockResults.slice(0, topK));
-      setTotalFound(mockResults.length);
-      setLatencyMs(Math.round(performance.now() - start));
+      const res: RetrievalResponse = await api.retrieval.search(token, {
+        query: query.trim(),
+        top_k: topK,
+        similarity_threshold: threshold,
+        hybrid,
+        category: category.trim() || undefined,
+      });
+      setResults(res.results || []);
+      setLatencyMs(res.latency_ms);
+      setSearchMode(res.search_mode || (hybrid ? 'hybrid_rrf' : 'vector_dense'));
+    } catch (err: unknown) {
+      setResults(null);
+      setError(err instanceof Error ? err.message : 'Search failed. Verify backend availability.');
     } finally {
       setLoading(false);
     }
@@ -83,17 +50,23 @@ export default function RetrievalLabPage() {
   return (
     <>
       <Header
-        title="Vector Retrieval Lab"
-        subtitle="Direct semantic query diagnostic and pgvector cosine similarity ranking"
+        title="Hybrid Retrieval Lab"
+        subtitle="Permission-aware pgvector HNSW + PostgreSQL Full-Text Search (RRF) diagnostics"
       />
 
-      <main className="p-8 max-w-7xl mx-auto space-y-8 flex-1">
-        {/* Search & Top-K Controls */}
+      <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6 flex-1">
+        {error && (
+          <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-start gap-3 text-rose-300 text-sm">
+            <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-rose-400" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <div className="p-6 rounded-2xl bg-slate-900/70 border border-slate-800/80">
           <form onSubmit={handleSearch} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
-                Semantic Query Text
+                Search Query
               </label>
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
@@ -101,117 +74,160 @@ export default function RetrievalLabPage() {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Enter semantic query for embedding and pgvector cosine distance search..."
+                  placeholder="Enter a semantic or keyword query..."
                   className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-950/70 border border-slate-700/80 text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-t border-slate-800/80">
-              <div className="flex items-center gap-6">
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-slate-400 font-medium">Top-K Passages:</span>
-                  <div className="flex gap-1.5">
-                    {[3, 5, 8, 10].map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => setTopK(k)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
-                          topK === k
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'bg-slate-800 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {k}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="hidden md:flex items-center gap-2 text-xs text-slate-500">
-                  <Database className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Metric: Cosine Distance</span>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 pt-3 border-t border-slate-800/80 items-center">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-400 font-medium">Top-K:</span>
+                <div className="flex gap-1">
+                  {[3, 5, 8, 10].map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setTopK(k)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                        topK === k
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {k}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={loading || !query.trim()}
-                className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/25 disabled:opacity-50 transition"
-              >
-                {loading ? (
-                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                ) : (
-                  <>
-                    <span>Execute Vector Search</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </>
-                )}
-              </button>
+              <div>
+                <div className="flex justify-between text-xs text-slate-400 mb-1">
+                  <span>Threshold</span>
+                  <span className="font-mono text-blue-400">{threshold.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.9}
+                  step={0.05}
+                  value={threshold}
+                  onChange={(e) => setThreshold(Number(e.target.value))}
+                  className="w-full accent-blue-500"
+                />
+              </div>
+
+              <div>
+                <input
+                  type="text"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  placeholder="Filter category (optional)"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-between md:justify-end gap-3">
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hybrid}
+                    onChange={(e) => setHybrid(e.target.checked)}
+                    className="rounded accent-blue-500"
+                  />
+                  <span>Hybrid RRF</span>
+                </label>
+
+                <button
+                  type="submit"
+                  disabled={loading || !query.trim()}
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-2 shadow-lg shadow-blue-600/25 disabled:opacity-50 transition"
+                >
+                  {loading ? (
+                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <span>Search</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </form>
         </div>
 
-        {/* Results Stream */}
-        {results && (
+        {results !== null && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between px-2 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-400">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-blue-400" />
                 <span>
-                  Retrieved <strong>{results.length}</strong> semantic passages
+                  Retrieved <strong className="text-white">{results.length}</strong> authorized
+                  passage(s)
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
+                  <Database className="w-3 h-3 inline mr-1" />
+                  {searchMode}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 text-slate-500">
+              <div className="flex items-center gap-1.5 text-slate-400 font-mono">
                 <Clock className="w-3.5 h-3.5" />
-                <span>Latency: {latencyMs} ms</span>
+                <span>{latencyMs} ms</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4">
-              {results.map((r, idx) => {
-                const scorePercent = Math.round(r.similarity_score * 100);
-                return (
-                  <div
-                    key={r.chunk_id || idx}
-                    className="p-5 rounded-2xl bg-slate-900/70 border border-slate-800/80 hover:border-slate-700/80 transition space-y-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2.5">
-                        <span className="w-6 h-6 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30 font-bold text-xs flex items-center justify-center">
-                          #{idx + 1}
-                        </span>
-                        <div>
-                          <div className="text-sm font-semibold text-white">
-                            {r.document_name}
+            {results.length === 0 ? (
+              <div className="p-10 text-center rounded-2xl bg-slate-900/50 border border-slate-800 text-sm text-slate-400">
+                No passages exceeded similarity threshold {threshold.toFixed(2)}. Try lowering the
+                threshold or broadening your query.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-4">
+                {results.map((r, idx) => {
+                  const scorePct = Math.min(100, Math.max(0, Math.round(r.similarity_score * 100)));
+                  return (
+                    <div
+                      key={r.chunk_id}
+                      className="p-5 rounded-2xl bg-slate-900/70 border border-slate-800/80 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-7 h-7 rounded-lg bg-blue-600/20 text-blue-400 border border-blue-500/30 font-bold text-xs flex items-center justify-center flex-shrink-0">
+                            #{idx + 1}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-white truncate">
+                              {r.document_name}
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono truncate">
+                              Page {r.page_number ?? 1}
+                              {r.section_title ? ` · ${r.section_title}` : ''} · Chunk {r.chunk_id.slice(0, 8)}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-500 font-mono">
-                            Chunk ID: {r.chunk_id} • Page {r.page_number || 1}
+                        </div>
+
+                        <div className="text-right flex-shrink-0">
+                          <div className="text-xs font-bold text-blue-400 font-mono">
+                            {scorePct}% Relevance
+                          </div>
+                          <div className="w-24 h-1.5 rounded-full bg-slate-800 mt-1 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500"
+                              style={{ width: `${scorePct}%` }}
+                            />
                           </div>
                         </div>
                       </div>
 
-                      <div className="text-right">
-                        <div className="text-xs font-bold text-blue-400">
-                          {scorePercent}% Match
-                        </div>
-                        <div className="w-24 h-1.5 rounded-full bg-slate-800 mt-1 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500"
-                            style={{ width: `${scorePercent}%` }}
-                          />
-                        </div>
+                      <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+                        {r.content}
                       </div>
                     </div>
-
-                    <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 leading-relaxed font-sans">
-                      &ldquo;{r.content}&rdquo;
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </main>

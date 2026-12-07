@@ -2,6 +2,7 @@
 Evaluation API: manage evaluation datasets, trigger real pipeline evaluations,
 and inspect aggregate metrics and per-question results.
 """
+import asyncio
 from datetime import datetime, timezone
 import re
 import time
@@ -241,8 +242,10 @@ async def _run_eval_with_session(run_id: str, dataset_id: str, db: AsyncSession)
     last_model = settings.active_llm_model
 
     try:
-        for q in questions:
+        for idx, q in enumerate(questions):
             try:
+                if settings.APP_ENV.lower() != "test" and idx > 0:
+                    await asyncio.sleep(3.5)
                 t0 = time.perf_counter()
                 rag_resp = await run_rag_pipeline(
                     question=q.question,

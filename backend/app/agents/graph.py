@@ -10,6 +10,7 @@ Implements:
 - Safe fallback node & recursion limits
 - Full step-by-step execution trace with per-node latency
 """
+import json
 import re
 import time
 import uuid
@@ -409,8 +410,39 @@ async def tool_node(state: AgentState, db: Any = None) -> Dict[str, Any]:
         "duration_ms": round(elapsed_ms, 2),
     })
 
+    extracted_chunks: List[Dict[str, Any]] = list(state.get("context_chunks", []))
+    out_data = tool_output.get("output")
+    if tool_output.get("status") == "success" and isinstance(out_data, dict):
+        if tool_name == "compare_policies" and isinstance(out_data.get("comparison_sources"), dict):
+            extracted_chunks = []
+            for doc_name, items in out_data["comparison_sources"].items():
+                for it in items:
+                    extracted_chunks.append({
+                        "chunk_id": it.get("chunk_id", ""),
+                        "document_id": it.get("document_id", ""),
+                        "document_name": doc_name,
+                        "page_number": it.get("page"),
+                        "section_title": it.get("section"),
+                        "content": it.get("excerpt", ""),
+                        "similarity_score": it.get("similarity", 0.0),
+                    })
+        elif tool_name == "search_knowledge_base" and isinstance(out_data.get("results"), list):
+            extracted_chunks = [
+                {
+                    "chunk_id": r.get("chunk_id", ""),
+                    "document_id": r.get("document_id", ""),
+                    "document_name": r.get("document_name", "Document"),
+                    "page_number": r.get("page_number"),
+                    "section_title": r.get("section_title"),
+                    "content": r.get("content", ""),
+                    "similarity_score": r.get("similarity", 0.0),
+                }
+                for r in out_data["results"]
+            ]
+
     next_step = "generate" if tool_output.get("status") == "success" else "fallback"
     return {
+        "context_chunks": extracted_chunks,
         "tool_result": tool_output,
         "has_sufficient_evidence": tool_output.get("status") == "success",
         "next_action": next_step,
@@ -441,10 +473,13 @@ async def generate_node(state: AgentState, db: Any = None) -> Dict[str, Any]:
     ]
 
     context_parts: List[str] = []
-    if tool_res:
-        context_parts.append(f"[Tool Output: {state.get('tool_name')}]\n{tool_res.get('output')}")
     if retrieved_chunks:
         context_parts.append(format_context(retrieved_chunks, max_chars_per_chunk=1500))
+    elif tool_res:
+        formatted_tool = json.dumps(tool_res.get("output"), indent=2, default=str)
+        context_parts.append(
+            f"[Source 1] Authorized Tool Result ({state.get('tool_name')})\n{formatted_tool}"
+        )
 
     context = "\n\n".join(context_parts)
     prompt_template = get_prompt_template(active_prompt_ver)

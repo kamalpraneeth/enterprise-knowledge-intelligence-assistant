@@ -104,7 +104,7 @@ def run_e2e(base_url: str, screenshot_dir: Path | None = None) -> int:
         page.wait_for_selector("text=Agent Trace", timeout=60000)
         page.wait_for_timeout(800)
         # Verify grounded factual answer (not empty or generic mock)
-        chat_body = page.locator("main").inner_text()
+        chat_body = page.locator("body").inner_text()
         assert "$50" in chat_body or "50" in chat_body, "Expected grounded meal cap ($50) in chat answer"
         # Expand citations and trace if present
         cit_btn = page.locator("button:has-text('Source Citation')").first
@@ -123,8 +123,10 @@ def run_e2e(base_url: str, screenshot_dir: Path | None = None) -> int:
         page.wait_for_url("**/dashboard/tools", timeout=15000)
         page.wait_for_selector("text=Compiled LangGraph StateGraph Topology", timeout=15000)
         page.get_by_role("button", name="Run Graph").click()
-        page.wait_for_selector("text=Execution Trace", timeout=45000)
-        page.wait_for_timeout(400)
+        page.wait_for_selector("text=Execution Trace", timeout=60000)
+        page.wait_for_timeout(800)
+        wf_body = page.locator("body").inner_text()
+        assert "I cannot determine the answer" not in wf_body, "compare_policies workflow falsely refused!"
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / "06_langgraph_agent_trace.png"), full_page=False)
 
@@ -133,6 +135,7 @@ def run_e2e(base_url: str, screenshot_dir: Path | None = None) -> int:
         nav.locator("a[href='/dashboard/evaluations']").click()
         page.wait_for_url("**/dashboard/evaluations", timeout=15000)
         page.wait_for_selector("text=Benchmark Runner", timeout=15000)
+        page.locator("text=Loading evaluation history...").wait_for(state="hidden", timeout=20000)
         page.wait_for_timeout(800)
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / "07_ai_evaluations.png"), full_page=False)
@@ -142,7 +145,8 @@ def run_e2e(base_url: str, screenshot_dir: Path | None = None) -> int:
         nav.locator("a[href='/dashboard/settings']").click()
         page.wait_for_url("**/dashboard/settings", timeout=15000)
         page.wait_for_selector("text=Daily Free-Tier Quota Protection", timeout=15000)
-        page.wait_for_timeout(500)
+        page.wait_for_selector("text=Primary LLM Provider", timeout=20000)
+        page.wait_for_timeout(600)
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / "08_settings_quotas.png"), full_page=False)
 

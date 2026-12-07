@@ -366,10 +366,12 @@ async def compare_policies(
         grouped: Dict[str, List[Dict[str, Any]]] = {}
         for c in chunks:
             grouped.setdefault(c.document_name, []).append({
+                "chunk_id": c.chunk_id,
+                "document_id": c.document_id,
                 "page": c.page_number,
                 "section": c.section_title,
                 "similarity": c.similarity_score,
-                "excerpt": c.content[:400],
+                "excerpt": c.content[:800],
             })
         return ToolResult(
             tool_name="compare_policies",

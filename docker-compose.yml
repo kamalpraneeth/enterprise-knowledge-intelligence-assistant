@@ -1,5 +1,5 @@
 services:
-  # ── PostgreSQL with pgvector ──────────────────────────────────────────────
+  # ── PostgreSQL 16 with pgvector ───────────────────────────────────────────
   postgres:
     image: pgvector/pgvector:pg16
     container_name: ekia_postgres
@@ -18,7 +18,7 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # ── Backend API ───────────────────────────────────────────────────────────
+  # ── Backend API (FastAPI + LangGraph + Groq) ──────────────────────────────
   backend:
     build:
       context: ./backend
@@ -26,12 +26,18 @@ services:
     container_name: ekia_backend
     environment:
       APP_ENV: ${APP_ENV:-development}
-      SECRET_KEY: ${SECRET_KEY}
+      SECRET_KEY: ${SECRET_KEY:-local-docker-dev-secret-key-change-in-production-32chars}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ekia_user}:${POSTGRES_PASSWORD:-ekia_password}@postgres:5432/${POSTGRES_DB:-ekia_db}
-      SYNC_DATABASE_URL: postgresql://${POSTGRES_USER:-ekia_user}:${POSTGRES_PASSWORD:-ekia_password}@postgres:5432/${POSTGRES_DB:-ekia_db}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-models/gemini-embedding-001}
-      LLM_MODEL: ${LLM_MODEL:-gemini-2.0-flash}
+      SYNC_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-ekia_user}:${POSTGRES_PASSWORD:-ekia_password}@postgres:5432/${POSTGRES_DB:-ekia_db}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      GROQ_FALLBACK_MODEL: ${GROQ_FALLBACK_MODEL:-llama-3.1-8b-instant}
+      GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-auto}
+      AGENT_ORCHESTRATOR: ${AGENT_ORCHESTRATOR:-langgraph}
+      PUBLIC_DEMO_MODE: ${PUBLIC_DEMO_MODE:-true}
+      ENABLE_DEMO_SEED: ${ENABLE_DEMO_SEED:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
@@ -42,18 +48,21 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health').raise_for_status()"]
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://127.0.0.1:8000/health', timeout=5.0).raise_for_status()"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 30s
+      start_period: 40s
     restart: unless-stopped
 
-  # ── Frontend ──────────────────────────────────────────────────────────────
+  # ── Frontend (Next.js 16 + React 19 + Tailwind CSS v4) ────────────────────
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_APP_NAME: EKIA
     container_name: ekia_frontend
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}

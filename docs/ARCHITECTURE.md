@@ -1,112 +1,107 @@
-# Enterprise Knowledge Intelligence Assistant (EKIA) — Architecture Specification
+# EKIA System Architecture
 
-## 1. Architectural Overview
+> Every component, endpoint, table, and flow documented below is implemented and verified in the codebase.
 
-The **Enterprise Knowledge Intelligence Assistant (EKIA)** is a production-grade Generative AI and Decision Science application built for high-reliability enterprise document querying, compliance policy navigation, and agentic task execution.
+## 1. High-Level System Architecture
 
 ```mermaid
-flowchart TD
-    subgraph Client["Client Tier (Next.js 16 + Tailwind CSS)"]
-        UI[Enterprise Web UI]
-        Chat[Knowledge Chat Console]
-        DocMgr[Document Ingestion & Chunk Inspector]
-        VecLab[Vector Retrieval Lab]
-        ToolsUI[Agentic Tools Console]
-        EvalUI[RAG Evaluation Dashboard]
+flowchart TB
+    subgraph Client["Public / Enterprise Client"]
+        Browser["Next.js 16 + React 19 + Tailwind CSS v4 (Vercel Hobby)"]
     end
 
-    subgraph Gateway["API Gateway / Security Tier (FastAPI)"]
-        Router[API Router]
-        AuthGuard[JWT & RBAC Middleware]
-        AuditLog[Structured Security Logger]
-        RateLimit[Rate Limiter & Input Validator]
+    subgraph Backend["FastAPI Backend (Render Free Web Service, ~118 MB RSS)"]
+        API["REST & SSE API Routers (10 Routers)"]
+        Auth["PyJWT Auth + Demo Sessions + Proxy-Aware Rate Limiter"]
+        Quota["DB-Backed Daily Quota Enforcer"]
+        Ingest["Ingestion Pipeline (PDF/DOCX/TXT/MD/CSV + Magic Bytes + Chunking)"]
+        Hybrid["Permission-Aware Hybrid Retrieval (pgvector HNSW + GIN FTS + RRF)"]
+        Graph["LangGraph Typed StateGraph Orchestrator (6 Nodes + HITL)"]
+        Tools["Allowlisted RBAC Tool Registry (6 Tools)"]
+        Eval["Empirical RAG Evaluation Harness"]
     end
 
-    subgraph RAG["Retrieval-Augmented Generation Engine"]
-        Chunker[Recursive Character Chunker (500 tokens, 50 overlap)]
-        Embedder[Google text-embedding-004 (768-dim)]
-        Retriever[pgvector Cosine Distance Search (HNSW)]
-        Reranker[Heuristic MMR / Score Filter]
-        PromptEngine[Grounded Prompt Template (Strict Citations)]
-        LLM[Google Gemini 1.5 Pro / Flash]
+    subgraph Data["Managed Data & AI Providers ($0/mo Free Tier)"]
+        Neon["Neon PostgreSQL 16 + pgvector (HNSW + GIN Indexes)"]
+        Groq["Groq Cloud API (llama-3.3-70b-versatile + llama-3.1-8b-instant fallback)"]
+        Emb["Decoupled Embeddings (Gemini / HuggingFace / Local 768d Signed N-Gram)"]
     end
 
-    subgraph Data["Persistence & Vector Tier"]
-        PG[(PostgreSQL 16 + pgvector)]
-        S3[(AWS S3 / Local Storage - Raw Documents)]
-        Alembic[Database Migrations]
-    end
-
-    subgraph Tools["Agentic AI Tool Execution Engine"]
-        Allowlist[Tool Allowlist Registry]
-        PydanticVal[Pydantic Argument Validator]
-        KBTool[search_knowledge_base]
-        PolicyTool[lookup_policy_rule]
-        PTOTool[calculate_pto_balance]
-        TicketTool[create_support_ticket]
-    end
-
-    UI --> Router
-    Router --> AuthGuard
-    AuthGuard --> AuditLog
-    AuthGuard --> RateLimit
-    RateLimit --> RAG
-    RateLimit --> Tools
-
-    DocMgr --> Chunker
-    Chunker --> Embedder
-    Embedder --> PG
-
-    Chat --> Retriever
-    Retriever --> PG
-    Retriever --> PromptEngine
-    PromptEngine --> LLM
-    LLM --> Chat
-
-    Tools --> Allowlist
-    Allowlist --> PydanticVal
-    PydanticVal --> KBTool
-    PydanticVal --> PolicyTool
-    PydanticVal --> PTOTool
-    PydanticVal --> TicketTool
+    Browser -->|HTTPS JSON / SSE| API
+    API --> Auth --> Quota
+    API --> Ingest --> Neon
+    API --> Graph
+    Graph --> Hybrid --> Neon
+    Graph --> Tools --> Neon
+    Graph --> Groq
+    Ingest --> Emb
+    Hybrid --> Emb
+    API --> Eval --> Neon
 ```
 
----
+## 2. Document Ingestion & Restart-Resilient Persistence Flow
 
-## 2. Core Subsystems
+```mermaid
+sequenceDiagram
+    participant KM as Knowledge Manager / Admin
+    participant API as POST /api/documents/upload
+    participant Val as Magic-Byte & Size Validator
+    participant DB as Neon PostgreSQL 16
+    participant Emb as Embedding Provider (768d)
 
-### 2.1 Ingestion & Embedding Pipeline
-1. **File Parsing**: Ingests PDF, DOCX, and TXT files via PyPDF and docx parsers.
-2. **Text Normalization**: Strips excessive whitespace, extracts header metadata, and preserves section headings.
-3. **Semantic Chunking**: Employs recursive character chunking (target window: 500 tokens, overlap: 50 tokens) to ensure contextual continuity across boundaries.
-4. **Vector Embedding**: Generates 768-dimensional dense vector embeddings using Google's `text-embedding-004` model.
-5. **Storage**: Stores text chunks, document foreign keys, chunk offsets, and vector embeddings in PostgreSQL using the `pgvector` extension.
+    KM->>API: Upload PDF/DOCX/TXT/MD/CSV + title, category, access_level
+    API->>Val: Stream 64 KB chunks (cap 10 MB) + verify signature & ZIP bounds
+    Val-->>API: Validated bytes + SHA-256 hash
+    API->>DB: Create Document (PENDING) + AuditEvent
+    API-->>KM: 201 Created (triggers BackgroundTask)
+    Note over API,DB: Background Ingestion Pipeline
+    API->>API: Extract text (real PDF pages, DOCX tables, CSV rows)
+    API->>API: Validate quality (pure-Python TF-IDF duplicate & noise checks)
+    API->>DB: Persist full raw_text + content_hash (survives Render ephemeral disk reset)
+    API->>API: Structure-aware section chunking (300w / 48w overlap)
+    API->>Emb: Generate 768-dim normalized vectors
+    API->>DB: Store DocumentChunk rows (pgvector HNSW + GIN FTS) -> INDEXED
+```
 
-### 2.2 Vector Search & Retrieval Engine
-- **Indexing**: Uses an **HNSW (Hierarchical Navigable Small World)** vector index on PostgreSQL for sub-10ms nearest-neighbor search.
-- **Distance Metric**: Evaluates Cosine Distance (`vector_cosine_ops`) between query embeddings and stored passage vectors.
-- **Top-K Retrieval**: Defaults to Top-5 passages, dynamically tunable between 3 and 10 based on query intent.
+## 3. Permission-Aware Hybrid RAG Inference Flow
 
-### 2.3 Grounded Generation & Citation Verification
-- **System Prompt**: Enforces strict evidence boundary conditions. The LLM is explicitly forbidden from introducing knowledge outside the provided retrieved context.
-- **Citation Tracing**: Each fact synthesized in the response maps directly to `[1]`, `[2]` citation markers referencing the exact document title, page number, and chunk ID.
-- **Refusal Mechanism**: If retrieved chunks lack sufficient semantic similarity (< 0.70 threshold) or fail to address the query, the engine returns an explicit `INSUFFICIENT_EVIDENCE` disclaimer rather than hallucinating.
+```mermaid
+flowchart LR
+    Q["User Question"] --> Guard["Prompt-Injection & Policy Override Pre-Check"]
+    Guard -->|Blocked| Refusal["Safe Insufficient-Evidence Refusal"]
+    Guard -->|Clean| Mem["Load Multi-Turn History & Contextualize Follow-Up"]
+    Mem --> Ret["Hybrid Retrieval (ACL Filtered by Role)"]
+    subgraph RetEngine["PostgreSQL 16 Hybrid Engine"]
+        Vec["pgvector HNSW Cosine Search"]
+        FTS["PostgreSQL GIN ts_rank_cd FTS"]
+        RRF["Reciprocal Rank Fusion (RRF) + Deduplication"]
+        Vec --> RRF
+        FTS --> RRF
+    end
+    Ret --> RetEngine
+    RetEngine -->|0 Passages| Refusal
+    RetEngine -->|Top-K Passages| LLM["Groq LLM (Primary + 429 Fallback)"]
+    LLM --> CitVal["Citation Validator (Strips Out-of-Range Markers)"]
+    CitVal --> Out["Grounded Answer + Verified Citations + Usage Log"]
+```
 
-### 2.4 Agentic AI Tool Execution
-- Controlled tool calling enables the assistant to take deterministic actions:
-  - `search_knowledge_base`: Retrieves chunks based on refined query.
-  - `lookup_policy_rule`: Fetches official compliance rules by ID.
-  - `calculate_pto_balance`: Deterministic HR mathematical calculation.
-  - `create_support_ticket`: Emits support ticket with audit logging.
-- Every parameter is strictly validated using Pydantic schemas before invocation, preventing injection attacks.
+## 4. Database Schema Overview (16 Tables on PostgreSQL 16 + pgvector)
 
----
-
-## 3. Security & Governance Architecture
-
-| Dimension | Implementation Details |
-| :--- | :--- |
-| **Authentication** | Stateless JWT tokens with HS256 signatures, configurable expiration (60 mins), and password hashing via bcrypt. |
-| **Role-Based Access Control (RBAC)** | Three distinct privilege tiers: **Admin** (user & role administration), **Knowledge Manager** (document upload, reindexing, evaluations), and **Employee** (querying & chat). |
-| **Data Privacy** | Raw API keys never exposed to client; stored in environment variables / AWS Secrets Manager. |
-| **Audit Trails** | All tool calls, queries, and document modifications logged with user identity, timestamp, and duration via structured logging (`structlog`). |
+| Table | Purpose | Key Indexes / Constraints |
+| :--- | :--- | :--- |
+| `users` | Accounts with roles (`admin`, `knowledge_manager`, `employee`, `demo`) | Unique `email` |
+| `documents` | Document metadata, `access_level`, `category`, `raw_text`, `content_hash`, `is_demo` | `status`, `access_level`, `content_hash` |
+| `document_chunks` | Structure-aware chunks with `vector(768)` embeddings & `embedding_model` | `ix_document_chunks_embedding_hnsw` (HNSW cosine), `ix_document_chunks_content_fts` (GIN `to_tsvector`) |
+| `conversations` | User-scoped chat sessions | `user_id` FK |
+| `messages` | User & assistant turns with latency, `model_used`, `prompt_version`, `has_sufficient_evidence` | `conversation_id` FK |
+| `citations` | Verified chunk citations mapped to each assistant message | `message_id`, `document_id`, `chunk_id` |
+| `user_feedback` | 1–5 ratings & comments per message (upserted, owner-verified) | `message_id`, `user_id` |
+| `tool_executions` | Persistent log of every tool invocation, duration, args, output | `user_id`, `tool_name`, `created_at` |
+| `agent_approvals` | Human-in-the-Loop (HITL) approval queue (`pending`, `approved`, `rejected`, `executed`) | `user_id`, `status`, `created_at` |
+| `audit_events` | Immutable security audit trail (auth, RBAC denials, uploads, queries, HITL decisions) | `event_type`, `resource_id VARCHAR(255)`, `created_at` |
+| `llm_usage_logs` | Persistent per-request provider, model, prompt/completion/total tokens & latency | `user_id`, `created_at` (enforces daily quotas) |
+| `evaluation_datasets` | Named benchmark datasets | `created_at` |
+| `evaluation_questions` | Benchmark items with reference answers, expected docs, question types | `dataset_id` FK |
+| `evaluation_runs` | Empirical run aggregates (`avg_retrieval_precision`, `avg_answer_correctness`, `avg_citation_accuracy`, `avg_latency_ms`) | `dataset_id`, `created_at` |
+| `evaluation_results` | Per-question generated outputs and scores | `run_id` FK |
+| `alembic_version` | Schema migration history (`001_initial`, `002_ekia_v3_upgrades`) | Primary key `version_num` |

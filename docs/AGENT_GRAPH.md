@@ -1,90 +1,45 @@
-# EKIA Agent Orchestrator: LangGraph StateGraph Architecture
+# EKIA LangGraph Agentic Architecture
 
-This document describes the typed **LangGraph StateGraph** agent layer implemented in `backend/app/agents/graph.py`.
+EKIA orchestrates chat queries and multi-step enterprise workflows using a compiled typed LangGraph `StateGraph` (`backend/app/agents/graph.py`) wired directly into `/api/chat` and `/api/agents/run`.
 
----
-
-## 1. Graph Flowchart (Mermaid)
+## StateGraph Topology
 
 ```mermaid
-flowchart TD
-    START([START]) --> Router[Node: Router]
+stateDiagram-v2
+    [*] --> router
+    router --> retrieve : knowledge_qa
+    router --> tool_node : policy_lookup / policy_compare / support_action / llm_tool
+    router --> fallback : adversarial_blocked (prompt injection)
 
-    Router -->|Semantic Query| Retrieve[Node: Retrieve]
-    Router -->|Tool Reference| ToolNode[Node: Tool Node]
-    Router -->|Adversarial / Malicious| Fallback[Node: Fallback]
+    retrieve --> generate : has_sufficient_evidence = true
+    retrieve --> fallback : 0 authorized passages
 
-    Retrieve -->|Chunks Found > 0| Generate[Node: Generate]
-    Retrieve -->|0 Chunks Found| Fallback
+    tool_node --> generate : read-only tool succeeded
+    tool_node --> [*] : rbac_blocked OR pending_approval (HITL queued)
+    tool_node --> fallback : tool error
 
-    ToolNode -->|Tool Executed| Generate
-    ToolNode -->|RBAC Blocked / Error| Fallback
+    generate --> guardrail : validated citations + draft
+    guardrail --> [*] : safe & grounded (completed)
+    guardrail --> fallback : secret leak OR empty output
 
-    Generate --> Guardrail[Node: Guardrail]
-
-    Guardrail -->|Passed Quality & Safety| END([END])
-    Guardrail -->|Failed Checks| Fallback
-
-    Fallback --> END
-
-    classDef nodeStyle fill:#2d3748,stroke:#4a5568,stroke-width:2px,color:#fff;
-    classDef control fill:#1a365d,stroke:#2b6cb0,stroke-width:2px,color:#fff;
-    class Router,Retrieve,ToolNode,Generate,Guardrail,Fallback nodeStyle;
-    class START,END control;
+    fallback --> [*] : safe refusal (zero fabricated sources)
 ```
 
----
+## Node Responsibilities
 
-## 2. Node Specifications
+1. **`router`**: Runs prompt-injection and policy-override detection first. Classifies explicit workflow modes (`rag_qa`, `policy_compare`, `support_action`, `tool_exec`), deterministic tool cues (e.g., policy codes like `ACME-FIN-003`), or invokes native Groq function-calling when action verbs are present.
+2. **`retrieve`**: Loads bounded multi-turn conversation history (`CONVERSATION_MEMORY_TURNS=4`), contextualizes pronoun follow-up queries, and runs permission-aware Hybrid RRF search (`pgvector` HNSW + PostgreSQL GIN FTS) scoped strictly to the caller's role clearance.
+3. **`tool_node`**:
+   - Verifies tool membership in `TOOL_REGISTRY` (allowlist).
+   - Enforces per-tool RBAC via `TOOL_ALLOWED_ROLES` (public `demo` users are strictly blocked from write tools).
+   - Enforces **Human-in-the-Loop (HITL) approval gating** for tools in `TOOL_REQUIRES_APPROVAL` (`create_support_request`): persists an `AgentApproval` row in `PENDING` state and halts cleanly until a human approves via `POST /api/agents/approvals/{id}/approve` or rejects via `/reject`.
+   - Validates all tool arguments via strict Pydantic schemas and logs every execution into `tool_executions`.
+4. **`generate`**: Synthesizes a concise, grounded answer via Groq (`llama-3.3-70b-versatile` with automatic `llama-3.1-8b-instant` fallback on 429), validates `[Source N]` citations, strips any out-of-range references, and tracks real token usage (`prompt_tokens`, `completion_tokens`, `total_tokens`).
+5. **`guardrail`**: Checks the draft for empty output or accidental secret/token patterns (`gsk_...`, `AIza...`, private key blocks) and enforces refusal/citation consistency.
+6. **`fallback`**: Returns the standardized insufficient-evidence refusal message with zero citations.
 
-| Node | Input State Dependencies | Responsibility | Output Mutation |
-| :--- | :--- | :--- | :--- |
-| **`router`** | `question`, `user_role` | Dispatches query to retrieval, tool invocation, or guardrail rejection using **rule-based intent routing** and security markers. | `next_action`, `tool_name`, `trace` |
-| **`retrieve`** | `question`, `db` | Executes semantic vector retrieval against indexed enterprise document chunks with score thresholding. | `context_chunks`, `has_sufficient_evidence`, `next_action`, `trace` |
-| **`tool_node`** | `tool_name`, `tool_arguments`, `user_role` | Enforces Pydantic argument validation and Role-Based Access Control (RBAC). Executes registered tools (`search_knowledge_base`, `lookup_policy_record`, `get_document_metadata`, simulated `create_support_request` returning a generated ID, not an external integration). | `tool_result`, `next_action`, `trace` |
-| **`generate`** | `context_chunks`, `tool_result` | Formats context and executes configured LLM (`GeminiLLMProvider` or Bedrock/Mock) with versioned prompt template. | `draft_answer`, `citations`, `next_action`, `trace` |
-| **`guardrail`** | `draft_answer`, `context_chunks` | Validates citation indexes against retrieved documents, filters hallucinations, and screens for sensitive tokens. | `final_answer`, `status`, `next_action`, `trace` |
-| **`fallback`** | `state` | Delivers standard enterprise insufficient-evidence refusal response without exposing internal error details. | `final_answer`, `status="fallback"`, `trace` |
+## Execution Controls & Observability
 
----
-
-## 3. Configuration & Orchestrator Switch
-
-Orchestration is configurable via the environment variable `AGENT_ORCHESTRATOR`:
-- `AGENT_ORCHESTRATOR=custom` (Default): Uses the direct linear RAG pipeline (`backend/app/rag/pipeline.py`).
-- `AGENT_ORCHESTRATOR=langgraph`: Delegates query processing to `backend/app/agents/graph.py` StateGraph with full node tracing and dynamic tool execution.
-
----
-
-## 4. Returned Execution Trace
-
-Every graph run returns an immutable execution trace documenting each node visited, latency in milliseconds, and transition decisions:
-
-```json
-[
-  {
-    "node": "router",
-    "decision": "retrieve",
-    "tool_selected": null,
-    "duration_ms": 0.45
-  },
-  {
-    "node": "retrieve",
-    "chunks_count": 5,
-    "has_sufficient_evidence": true,
-    "duration_ms": 3.82
-  },
-  {
-    "node": "generate",
-    "draft_length": 214,
-    "citations_count": 1,
-    "duration_ms": 0.12
-  },
-  {
-    "node": "guardrail",
-    "passed": true,
-    "reason": "Passed all checks",
-    "duration_ms": 0.08
-  }
-]
-```
+- **Recursion Limit**: Enforced via `config={"recursion_limit": max(8, settings.MAX_AGENT_STEPS * 2)}`.
+- **Granular Node Trace**: Every node appends `{node, decision/status, duration_ms, ...}` to `state["trace"]`, returned directly in `/api/chat` and `/api/agents/run` and rendered visually in the EKIA UI.
+- **Persistent Audit Trail**: Every workflow run, tool execution, RBAC denial, and HITL decision writes an `AuditEvent` record in PostgreSQL.

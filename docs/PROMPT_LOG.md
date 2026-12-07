@@ -56,4 +56,14 @@ Report: `evals/reports/eval_report_20261010_105046.json`
 
 ## 4. Engineering Takeaways
 - The **Refusal Mandate** in `answer_v2` drove the entire +10.0% pass rate lift by correctly rejecting queries where no approved documents existed (questions `q017`, `q022`, `q025`), rather than attempting to synthesize ungrounded answers.
-- Prompt versioning configuration is controlled via the `PROMPT_VERSION` setting (defaults to `answer_v1` with runtime override `answer_v2`).
+- Prompt versioning configuration is controlled via the `PROMPT_VERSION` setting (now defaulting to `answer_v2`).
+
+---
+
+## 5. EKIA v2.0 Instruction Hierarchy & Held-Out Benchmark Update
+
+- **System vs. User Prompt Separation**: Moved security and grounding rules (`FACTUAL GROUNDING`, `REFUSAL MANDATE`, `PROMPT INJECTION DEFENSE`, `CITATION INTEGRITY`) into the dedicated `system` message (`QA_SYSTEM_INSTRUCTIONS` in `backend/app/rag/prompts.py`), while `answer_v2.txt` passes strictly untrusted source excerpts and the user question in the `user` role.
+- **Pre-Retrieval Injection Filter**: Added deterministic pattern screening (`detect_prompt_injection`) + untrusted chunk sanitization (`sanitize_untrusted_passage`) + citation index stripping (`validate_citations`).
+- **Held-Out Evaluation Suite v2 (`evals/datasets/evaluation_dataset_v2_heldout.json`, 24 queries)**:
+  - Offline mock baseline (`evals/reports/eval_report_mock_20261207_093045.json`): **93.3% Retrieval Hit Rate**, **0.9333 MRR**, **100.0% Citation Validity**, **84.6% Groundedness**, **77.8% Refusal Defense**, **83.33% Pass Rate** (mean latency 34.9 ms).
+  - Live Groq Free Tier (`llama-3.3-70b-versatile`) benchmark results will be appended upon live run execution.

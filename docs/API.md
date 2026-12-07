@@ -1,170 +1,67 @@
-# EKIA REST API Documentation
+# EKIA REST & Streaming API Reference
 
-The Enterprise Knowledge Intelligence Assistant exposes a typed FastAPI REST interface with interactive OpenAPI documentation available at `/docs`.
+Interactive OpenAPI/Swagger documentation is available at `/docs` on any running backend instance.
 
-Base URL: `http://localhost:8000` (or configured reverse proxy endpoint)
+## Authentication & System Health
 
-All authenticated endpoints require an `Authorization: Bearer <token>` header.
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | Public | Liveness check (`200 OK`) |
+| `GET` | `/ready` | Public | Database connectivity readiness probe (`200` or `503`) |
+| `GET` | `/api/system/status` | Public | Active LLM provider/model, embedding config, DB/vector index, demo flags |
+| `POST` | `/api/auth/demo-session` | Public (`10/min`) | Issues an isolated, read-only `demo` JWT session (preloaded with public sample docs) |
+| `POST` | `/api/auth/login` | Public (`10/min`) | Authenticates user and returns `access_token` + `refresh_token` |
+| `POST` | `/api/auth/register` | Public (`5/min`) | Self-registers a standard `employee` account (when `ALLOW_SELF_REGISTRATION=true`) |
+| `POST` | `/api/auth/refresh` | Public (`20/min`) | Exchanges a valid refresh token for a fresh access token |
+| `GET` | `/api/auth/me` | Authenticated | Returns current authenticated user profile |
+| `POST` | `/api/auth/logout` | Authenticated | Logs audit event and signals client session termination |
 
----
+## Knowledge Base & Document Ingestion
 
-## 1. Authentication Endpoints
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/documents/` | Authenticated | Lists documents permitted by caller's ACL clearance (`public`..`restricted`) |
+| `POST` | `/api/documents/upload` | KM / Admin (`20/min`) | Streaming multipart upload (PDF, DOCX, TXT, MD, CSV; max 10 MB) with magic-byte check |
+| `GET` | `/api/documents/{id}` | Authenticated (ACL) | Returns document metadata (`403` if outside role clearance) |
+| `GET` | `/api/documents/{id}/chunks` | Authenticated (ACL) | Returns paginated real indexed chunks (`content`, `page_number`, `section_title`, `token_count`) |
+| `POST` | `/api/documents/{id}/reindex` | KM / Admin | Re-chunks and re-embeds document using local file or persistent DB `raw_text` |
+| `DELETE` | `/api/documents/{id}` | KM / Admin | Soft-deletes document, hard-deletes all chunks/embeddings, deletes local artifact |
 
-### `POST /api/auth/register`
-Creates a new corporate user account.
-- **Request Body:**
-```json
-{
-  "email": "analyst@company.com",
-  "full_name": "Decision Scientist",
-  "password": "SecurePassword123!"
-}
-```
-- **Response (200 OK):**
-```json
-{
-  "access_token": "eyJhbGciOiJIUzI1Ni...",
-  "token_type": "bearer",
-  "user_id": "usr-8a9d...",
-  "email": "analyst@company.com",
-  "full_name": "Decision Scientist",
-  "role": "employee"
-}
-```
+## Conversational RAG & Hybrid Retrieval
 
-### `POST /api/auth/login`
-Authenticates user credentials and returns JWT bearer token.
-- **Request Body:**
-```json
-{
-  "email": "admin@ekia.local",
-  "password": "AdminPass123!"
-}
-```
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/chat` | Authenticated (`30/min`) | Runs LangGraph orchestrator (or custom RAG), returns grounded answer, verified citations, node trace, and HITL status |
+| `POST` | `/api/chat/stream` | Authenticated (`30/min`) | Streams real-time tokens via Server-Sent Events (`text/event-stream`), followed by persisted citations |
+| `GET` | `/api/conversations` | Authenticated | Paginated list of caller's conversations |
+| `GET` | `/api/conversations/{id}` | Owner | Full conversation history with eager-loaded citations |
+| `DELETE` | `/api/conversations/{id}` | Owner | Deletes conversation and cascades messages, citations, and feedback |
+| `POST` | `/api/feedback` | Owner | Upserts 1–5 rating and optional comment on an assistant message |
+| `POST` | `/api/retrieval/search` | Authenticated (`60/min`) | Permission-aware Hybrid RRF (`pgvector` HNSW + GIN FTS) or dense vector search |
 
-### `GET /api/auth/me`
-Retrieves current authenticated user's profile and RBAC role.
+## LangGraph Agent Workflows, HITL Approvals & Tools
 
----
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/agents/workflows` | Authenticated | Returns LangGraph StateGraph node topology and workflow modes |
+| `POST` | `/api/agents/run` | Authenticated (`20/min`) | Executes LangGraph workflow directly (`auto`, `rag_qa`, `policy_compare`, `support_action`) |
+| `GET` | `/api/agents/approvals` | Authenticated | Lists HITL approval requests (scoped to caller or all for Admin/KM) |
+| `POST` | `/api/agents/approvals/{id}/approve` | Non-Demo | Approves pending HITL action, executes confirmed tool, persists `ToolExecution` & `AuditEvent` |
+| `POST` | `/api/agents/approvals/{id}/reject` | Non-Demo | Rejects pending HITL action without execution |
+| `GET` | `/api/agents/history` | Authenticated | Persistent `ToolExecution` audit history |
+| `GET` | `/api/tools/available` | Authenticated | Dynamic catalog of allowlisted tools, JSON schemas, and RBAC permission flags |
+| `POST` | `/api/tools/execute` | Authenticated (`60/min`) | Executes allowlisted tool with RBAC (`403` on denial), Pydantic validation, and audit logging |
 
-## 2. Conversational RAG Endpoints
+## Evaluations & Administration
 
-### `POST /api/chat`
-Submits a query to the conversational RAG engine.
-- **Request Body:**
-```json
-{
-  "question": "What is the daily per diem allowance for meals on domestic travel?",
-  "conversation_id": "conv-123e4567-e89b-12d3-a456-426614174000"
-}
-```
-- **Response (200 OK):**
-```json
-{
-  "conversation_id": "conv-123e4567-e89b-12d3-a456-426614174000",
-  "message": {
-    "id": "msg-8f92...",
-    "role": "assistant",
-    "content": "According to the ACME Travel Reimbursement Policy [1], the maximum daily per diem meal allowance cap for domestic business travel is $85.00. Individual meals exceeding $25.00 require itemized receipts.",
-    "citations": [
-      {
-        "id": "cit-1",
-        "rank": 1,
-        "document_name": "Travel_Reimbursement_Policy.txt",
-        "page_number": 2,
-        "passage": "Employees traveling on approved corporate business are eligible for meal reimbursements up to the daily per diem cap of $85.00 for domestic travel.",
-        "similarity_score": 0.912
-      }
-    ],
-    "has_sufficient_evidence": true,
-    "retrieval_latency_ms": 115,
-    "generation_latency_ms": 385,
-    "total_latency_ms": 500,
-    "created_at": "2024-01-01T12:00:00Z"
-  }
-}
-```
-
-### `POST /api/feedback`
-Submits user feedback (thumbs up / thumbs down) for an assistant response.
-- **Request Body:**
-```json
-{
-  "message_id": "msg-8f92...",
-  "rating": 1,
-  "comment": "Accurate per diem numbers."
-}
-```
-
----
-
-## 3. Vector Retrieval Endpoints
-
-### `POST /api/retrieval/search`
-Direct vector similarity search endpoint without LLM synthesis.
-- **Request Body:**
-```json
-{
-  "query": "password rotation length policy",
-  "top_k": 3
-}
-```
-- **Response (200 OK):**
-```json
-{
-  "results": [
-    {
-      "chunk_id": "chk-it-001",
-      "document_id": "doc-3",
-      "document_name": "IT_Security_Policy.txt",
-      "page_number": 1,
-      "content": "Passwords must be at least 14 characters in length and include uppercase, lowercase, numbers, and symbols.",
-      "similarity_score": 0.942
-    }
-  ],
-  "total": 3,
-  "latency_ms": 38
-}
-```
-
----
-
-## 4. Document Ingestion Endpoints
-
-- `GET /api/documents`: List uploaded documents with pagination and status filters.
-- `POST /api/documents/upload`: Multipart file upload (PDF, TXT, DOCX).
-- `POST /api/documents/{id}/reindex`: Recomputes text chunks and vector embeddings.
-- `DELETE /api/documents/{id}`: Cascading deletion of document and vector embeddings.
-
----
-
-## 5. Agentic Tools Endpoints
-
-### `GET /api/tools/available`
-Returns list of allowlisted tools and parameter schemas.
-
-### `POST /api/tools/execute`
-Executes an allowlisted tool with validated parameters.
-- **Request Body:**
-```json
-{
-  "tool_name": "calculate_pto_balance",
-  "arguments": {
-    "months_of_service": 12,
-    "employee_tier": "full_time"
-  }
-}
-```
-- **Response (200 OK):**
-```json
-{
-  "tool_name": "calculate_pto_balance",
-  "status": "success",
-  "duration_ms": 14,
-  "output": {
-    "months_of_service": 12,
-    "accrued_days": 20.0,
-    "current_balance": 20.0
-  }
-}
-```
+| Method | Endpoint | Auth / Role | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/evaluations/datasets` | Authenticated | Lists persisted benchmark datasets |
+| `POST` | `/api/evaluations/datasets` | KM / Admin | Creates a new evaluation dataset with questions |
+| `GET` | `/api/evaluations/` | Authenticated | Lists evaluation runs with real measured aggregate metrics |
+| `POST` | `/api/evaluations/run` | KM / Admin (`10/min`) | Triggers an empirical evaluation run against the live RAG pipeline |
+| `GET` | `/api/evaluations/{id}` | Authenticated | Gets evaluation run status and aggregate metrics |
+| `GET` | `/api/evaluations/{id}/results` | Authenticated | Returns per-question generated answers and scores |
+| `GET` | `/api/admin/metrics` | Authenticated | Live operational telemetry (documents, chunks, daily quota usage, latest eval) |
+| `GET` | `/api/admin/audit-logs` | Admin | Paginated, filterable security audit log viewer |
+| `GET/POST/PATCH/DELETE` | `/api/users/` | Admin | Enterprise user & role lifecycle management with self-lockout protection |

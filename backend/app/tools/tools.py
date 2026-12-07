@@ -353,18 +353,44 @@ async def compare_policies(
     user_role: Optional[str] = None,
     user_id: Optional[str] = None,
 ) -> ToolResult:
-    """Retrieve and compare relevant policy passages across multiple authorized documents."""
+    """
+    Retrieve and compare relevant policy passages across multiple authorized documents
+    using cross-document round-robin diversification so no single document crowds out others.
+    """
     start = time.perf_counter()
     try:
-        chunks, _ = await retrieve_similar_chunks(
+        # Fetch a wider candidate pool and diversify across distinct documents
+        candidate_k = min(max(args.top_k * 4, 20), 30)
+        candidates, _ = await retrieve_similar_chunks(
             query=args.topic,
             db=db,
-            top_k=args.top_k,
+            top_k=candidate_k,
             user_role=user_role,
             user_id=user_id,
         )
+        by_doc: Dict[str, List[Any]] = {}
+        doc_order: List[str] = []
+        for c in candidates:
+            if c.document_name not in by_doc:
+                by_doc[c.document_name] = []
+                doc_order.append(c.document_name)
+            by_doc[c.document_name].append(c)
+
+        # Round-robin selection across distinct documents (max 3 chunks per doc, up to args.top_k)
+        selected: List[Any] = []
+        max_per_doc = max(2, (args.top_k + 1) // 2)
+        for round_idx in range(max_per_doc):
+            for doc_name in doc_order:
+                if len(selected) >= args.top_k:
+                    break
+                doc_chunks = by_doc[doc_name]
+                if round_idx < len(doc_chunks):
+                    selected.append(doc_chunks[round_idx])
+            if len(selected) >= args.top_k:
+                break
+
         grouped: Dict[str, List[Dict[str, Any]]] = {}
-        for c in chunks:
+        for c in selected:
             grouped.setdefault(c.document_name, []).append({
                 "chunk_id": c.chunk_id,
                 "document_id": c.document_id,

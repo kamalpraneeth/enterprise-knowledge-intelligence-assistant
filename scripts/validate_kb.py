@@ -3,37 +3,95 @@
 Enterprise Knowledge Base Validation Script (scripts/validate_kb.py).
 Validates document quality, metadata integrity, size constraints,
 duplicate identifiers, and TF-IDF semantic near-duplicates before RAG ingestion.
+Uses pure-Python stdlib TF-IDF cosine similarity to avoid heavy ML memory overhead
+on memory-constrained deployments (e.g., 512 MB free-tier containers).
 """
-import sys
 import argparse
+from collections import Counter
+import math
 from pathlib import Path
-from typing import List, Tuple, Dict, Any
-
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+import re
+import sys
+from typing import Dict, List, Tuple
 
 
 MIN_FILE_SIZE_BYTES = 50
 MIN_WORD_COUNT = 10
 DEFAULT_SIMILARITY_THRESHOLD = 0.85
 
+_ENGLISH_STOP_WORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has",
+    "he", "in", "is", "it", "its", "of", "on", "that", "the", "to", "was",
+    "were", "will", "with", "this", "these", "those", "or", "but", "not",
+    "have", "had", "been", "being", "can", "could", "should", "would",
+    "may", "might", "must", "shall", "all", "any", "each", "other", "such",
+    "into", "over", "under", "within", "without", "through", "during",
+})
+
+
+def _tokenize(text: str) -> List[str]:
+    tokens = re.findall(r"\b[a-zA-Z0-9]{2,}\b", text.lower())
+    return [t for t in tokens if t not in _ENGLISH_STOP_WORDS]
+
+
+def compute_tfidf_cosine_matrix(corpus: List[str]) -> List[List[float]]:
+    """Compute pairwise smooth-IDF TF-IDF cosine similarity matrix in pure Python."""
+    n = len(corpus)
+    if n == 0:
+        return []
+
+    doc_tokens = [_tokenize(doc) for doc in corpus]
+    df: Counter = Counter()
+    for tokens in doc_tokens:
+        for term in set(tokens):
+            df[term] += 1
+
+    # Smooth IDF matching scikit-learn's TfidfVectorizer(smooth_idf=True)
+    idf: Dict[str, float] = {
+        term: math.log((1.0 + n) / (1.0 + count)) + 1.0
+        for term, count in df.items()
+    }
+
+    vectors: List[Dict[str, float]] = []
+    for tokens in doc_tokens:
+        tf = Counter(tokens)
+        vec = {term: float(freq) * idf[term] for term, freq in tf.items() if term in idf}
+        norm = math.sqrt(sum(v * v for v in vec.values()))
+        if norm > 0:
+            vec = {k: v / norm for k, v in vec.items()}
+        vectors.append(vec)
+
+    sim_matrix = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        sim_matrix[i][i] = 1.0
+        vi = vectors[i]
+        for j in range(i + 1, n):
+            vj = vectors[j]
+            if len(vi) > len(vj):
+                dot = sum(val * vi.get(k, 0.0) for k, val in vj.items())
+            else:
+                dot = sum(val * vj.get(k, 0.0) for k, val in vi.items())
+            sim_matrix[i][j] = dot
+            sim_matrix[j][i] = dot
+
+    return sim_matrix
+
 
 def check_metadata(text: str, filename: str) -> List[str]:
-    """Verify that document contains minimum required enterprise metadata / structure."""
+    """Verify that document contains minimum readable structure/title metadata."""
     errors = []
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return [f"{filename}: File contains no readable text content."]
 
     first_few_lines = " ".join(lines[:5]).lower()
     has_header = (
         lines[0].startswith("#")
-        or "policy" in first_few_lines
-        or "guideline" in first_few_lines
-        or "handbook" in first_few_lines
-        or "procedure" in first_few_lines
-        or "title:" in first_few_lines
-        or "overview" in first_few_lines
+        or any(
+            kw in first_few_lines
+            for kw in ("policy", "guideline", "handbook", "procedure", "title:", "overview", "guide", "standard", "manual", "section")
+        )
+        or (len(lines) >= 2 and len(lines[0]) <= 120)
     )
     if not has_header:
         errors.append(
@@ -62,20 +120,39 @@ def validate_single_document(
     return len(errors) == 0, errors
 
 
+def _read_document_text(doc_path: Path) -> str:
+    """Read text content from .txt, .md, .csv, .pdf, or .docx files safely."""
+    ext = doc_path.suffix.lower()
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(str(doc_path))
+            return "\n\n".join((p.extract_text() or "") for p in reader.pages)
+        except Exception:
+            return doc_path.read_text(encoding="utf-8", errors="ignore")
+    if ext == ".docx":
+        try:
+            from docx import Document as DocxDocument
+            doc = DocxDocument(str(doc_path))
+            return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
+        except Exception:
+            return ""
+    return doc_path.read_text(encoding="utf-8", errors="ignore")
+
 
 def validate_knowledge_base(
     directory_path: Path,
     similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
 ) -> Tuple[bool, List[str]]:
     """
-    Validate all text and policy documents within a directory.
-    
+    Validate all knowledge base documents within a directory.
+
     Checks:
     1. Empty or tiny files (< 50 bytes or < 10 words)
     2. Missing required metadata headers
     3. Duplicate IDs or normalized filenames
     4. Near-duplicate content via TF-IDF cosine similarity
-    
+
     Returns (is_valid: bool, errors: List[str]).
     """
     errors: List[str] = []
@@ -84,14 +161,12 @@ def validate_knowledge_base(
     if not dir_path.exists() or not dir_path.is_dir():
         return False, [f"Directory not found: {dir_path}"]
 
-    doc_files = sorted(
-        [p for p in dir_path.glob("*.*") if p.suffix.lower() in [".txt", ".md", ".pdf"]]
-    )
+    supported = {".txt", ".md", ".pdf", ".docx", ".csv"}
+    doc_files = sorted([p for p in dir_path.glob("*.*") if p.suffix.lower() in supported])
 
     if not doc_files:
-        return False, [f"No supported knowledge base documents (.txt, .md, .pdf) found in {dir_path}"]
+        return False, [f"No supported knowledge base documents found in {dir_path}"]
 
-    # 1. Size, word count, and metadata checks
     file_texts: Dict[str, str] = {}
     seen_ids: Dict[str, str] = {}
 
@@ -99,7 +174,6 @@ def validate_knowledge_base(
         file_size = doc_path.stat().st_size
         filename = doc_path.name
 
-        # Check duplicate normalized IDs/stems
         clean_stem = doc_path.stem.lower().replace("_", "").replace("-", "")
         if clean_stem in seen_ids:
             errors.append(
@@ -108,7 +182,6 @@ def validate_knowledge_base(
         else:
             seen_ids[clean_stem] = filename
 
-        # Check empty or tiny file
         if file_size < MIN_FILE_SIZE_BYTES:
             errors.append(
                 f"{filename}: File is too small ({file_size} bytes, minimum is {MIN_FILE_SIZE_BYTES} bytes)."
@@ -116,7 +189,7 @@ def validate_knowledge_base(
             continue
 
         try:
-            content = doc_path.read_text(encoding="utf-8", errors="ignore")
+            content = _read_document_text(doc_path)
         except Exception as e:
             errors.append(f"{filename}: Failed to read file content: {str(e)}")
             continue
@@ -127,24 +200,18 @@ def validate_knowledge_base(
                 f"{filename}: Word count too low ({word_count} words, minimum is {MIN_WORD_COUNT} words)."
             )
 
-        meta_errs = check_metadata(content, filename)
-        errors.extend(meta_errs)
-
+        errors.extend(check_metadata(content, filename))
         file_texts[filename] = content
 
-    # 2. Near-duplicate detection using TF-IDF
     valid_filenames = list(file_texts.keys())
     if len(valid_filenames) >= 2:
         corpus = [file_texts[fn] for fn in valid_filenames]
         try:
-            vectorizer = TfidfVectorizer(stop_words="english")
-            tfidf_matrix = vectorizer.fit_transform(corpus)
-            sim_matrix = cosine_similarity(tfidf_matrix)
-
+            sim_matrix = compute_tfidf_cosine_matrix(corpus)
             n = len(valid_filenames)
             for i in range(n):
                 for j in range(i + 1, n):
-                    sim_score = sim_matrix[i, j]
+                    sim_score = sim_matrix[i][j]
                     if sim_score >= similarity_threshold:
                         pct = round(sim_score * 100, 1)
                         errors.append(
@@ -154,8 +221,7 @@ def validate_knowledge_base(
         except Exception as e:
             errors.append(f"TF-IDF similarity calculation failed: {str(e)}")
 
-    is_valid = len(errors) == 0
-    return is_valid, errors
+    return len(errors) == 0, errors
 
 
 def main():

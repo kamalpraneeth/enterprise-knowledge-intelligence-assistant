@@ -71,7 +71,8 @@ logs/
 *.db
 *.sqlite
 
-# Uploads (local dev)
+# Uploads (local dev & tests)
+uploads/
 backend/uploads/
 
 # Alembic
@@ -81,9 +82,3 @@ backend/uploads/
 *.pem
 *.key
 *.crt
-
-# Terraform
-.terraform/
-*.tfstate
-*.tfstate.*
-.terraform.lock.hcl

@@ -1,9 +1,11 @@
 """
-Conversation, Message, Citation, ToolExecution, UserFeedback, AuditEvent models.
+Conversation, Message, Citation, ToolExecution, UserFeedback, AuditEvent,
+LLMUsageLog, and AgentApproval models.
 """
 import uuid
 import enum
 from datetime import datetime
+from typing import Optional
 
 from sqlalchemy import (
     String, Integer, Float, Boolean, DateTime, Text,
@@ -27,6 +29,13 @@ class ToolStatus(str, enum.Enum):
     SKIPPED = "skipped"
 
 
+class ApprovalStatus(str, enum.Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXECUTED = "executed"
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
 
@@ -36,7 +45,7 @@ class Conversation(Base):
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    title: Mapped[str] = mapped_column(String(512), nullable=True)
+    title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -64,12 +73,12 @@ class Message(Base):
         SAEnum(MessageRole, name="message_role", values_callable=lambda x: [e.value for e in x]), nullable=False
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    retrieval_latency_ms: Mapped[float] = mapped_column(Float, nullable=True)
-    generation_latency_ms: Mapped[float] = mapped_column(Float, nullable=True)
-    total_latency_ms: Mapped[float] = mapped_column(Float, nullable=True)
-    prompt_version: Mapped[str] = mapped_column(String(50), nullable=True)
-    model_used: Mapped[str] = mapped_column(String(100), nullable=True)
-    has_sufficient_evidence: Mapped[bool] = mapped_column(Boolean, nullable=True)
+    retrieval_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    generation_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    total_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    prompt_version: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    model_used: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    has_sufficient_evidence: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -89,17 +98,17 @@ class Citation(Base):
     message_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    document_id: Mapped[str] = mapped_column(
+    document_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True
     )
-    chunk_id: Mapped[str] = mapped_column(
+    chunk_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("document_chunks.id", ondelete="SET NULL"), nullable=True
     )
-    document_name: Mapped[str] = mapped_column(String(512), nullable=True)
-    page_number: Mapped[int] = mapped_column(Integer, nullable=True)
-    section_title: Mapped[str] = mapped_column(String(512), nullable=True)
-    passage: Mapped[str] = mapped_column(Text, nullable=True)
-    similarity_score: Mapped[float] = mapped_column(Float, nullable=True)
+    document_name: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    page_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    section_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    passage: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    similarity_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     rank: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     message = relationship("Message", back_populates="citations")
@@ -111,17 +120,20 @@ class ToolExecution(Base):
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
-    message_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("messages.id", ondelete="CASCADE"), nullable=False, index=True
+    message_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     tool_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    input_args: Mapped[dict] = mapped_column(JSON, nullable=True)
-    output: Mapped[dict] = mapped_column(JSON, nullable=True)
+    input_args: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    output: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     status: Mapped[ToolStatus] = mapped_column(
         SAEnum(ToolStatus, name="tool_status", values_callable=lambda x: [e.value for e in x]), nullable=False
     )
-    duration_ms: Mapped[float] = mapped_column(Float, nullable=True)
-    error_category: Mapped[str] = mapped_column(String(100), nullable=True)
+    duration_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    error_category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -141,8 +153,8 @@ class UserFeedback(Base):
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    rating: Mapped[int] = mapped_column(Integer, nullable=True)  # 1=thumbs down, 5=thumbs up
-    comment: Mapped[str] = mapped_column(Text, nullable=True)
+    rating: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # 1=thumbs down, 5=thumbs up
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -157,16 +169,71 @@ class AuditEvent(Base):
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
-    user_id: Mapped[str] = mapped_column(
+    user_id: Mapped[Optional[str]] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    resource_type: Mapped[str] = mapped_column(String(100), nullable=True)
-    resource_id: Mapped[str] = mapped_column(String(36), nullable=True)
-    details: Mapped[dict] = mapped_column(JSON, nullable=True)
-    ip_address: Mapped[str] = mapped_column(String(45), nullable=True)
+    resource_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    resource_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    details: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(45), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
 
     user = relationship("User", back_populates="audit_events")
+
+
+class LLMUsageLog(Base):
+    """Persistent usage tracking for quota enforcement and real operational monitoring."""
+    __tablename__ = "llm_usage_logs"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    user_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    model: Mapped[str] = mapped_column(String(120), nullable=False)
+    operation: Mapped[str] = mapped_column(String(50), nullable=False, default="chat")
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    latency_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="success")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class AgentApproval(Base):
+    """Human-in-the-loop (HITL) approval queue for sensitive LangGraph agent actions."""
+    __tablename__ = "agent_approvals"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    tool_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    arguments: Mapped[dict] = mapped_column(JSON, nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[ApprovalStatus] = mapped_column(
+        SAEnum(ApprovalStatus, name="approval_status", values_callable=lambda x: [e.value for e in x]),
+        nullable=False,
+        default=ApprovalStatus.PENDING,
+        index=True,
+    )
+    execution_result: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    reviewed_by: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

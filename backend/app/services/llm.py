@@ -1,11 +1,15 @@
 """
-LLM provider abstraction with Google Gemini implementation.
-Handles generation, timeouts, retries, and structured output.
+LLM provider abstraction with Groq Free Tier as primary provider
+and Google Gemini (via modern google-genai SDK) as optional provider.
+Supports structured outputs, tool calling, streaming, timeouts,
+Retry-After rate-limit handling, fallback model switching, and token usage tracking.
 """
 import asyncio
+from dataclasses import dataclass, field
+import json
 import time
 from abc import ABC, abstractmethod
-from typing import Optional, AsyncGenerator
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import structlog
 
@@ -14,231 +18,533 @@ from app.core.config import settings
 logger = structlog.get_logger(__name__)
 
 
+class LLMProviderError(RuntimeError):
+    """Base error for LLM provider failures."""
+
+
+class LLMRateLimitError(LLMProviderError):
+    """Raised when provider rate limits or quotas are exhausted."""
+
+
+class LLMUnavailableError(LLMProviderError):
+    """Raised when provider credentials are missing or service is unreachable."""
+
+
+@dataclass
+class LLMGenerationResult:
+    """Structured response metadata from any LLM call."""
+    text: str
+    model: str
+    provider: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    latency_ms: float = 0.0
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+
+
 class LLMProvider(ABC):
     """Abstract LLM provider interface."""
 
-    @abstractmethod
-    async def generate(self, prompt: str, max_tokens: Optional[int] = None) -> str:
-        ...
+    provider_name: str = "abstract"
+
+    @property
+    def model_name(self) -> str:
+        return self.__class__.__name__
 
     @abstractmethod
-    async def generate_stream(self, prompt: str) -> AsyncGenerator[str, None]:
+    async def generate(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+    ) -> str:
         ...
+
+    async def generate_with_meta(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> LLMGenerationResult:
+        t0 = time.perf_counter()
+        try:
+            text = await self.generate(prompt, max_tokens=max_tokens, system_prompt=system_prompt)
+        except TypeError:
+            text = await self.generate(prompt, max_tokens=max_tokens)
+        elapsed = (time.perf_counter() - t0) * 1000
+        est_in = max(1, len(prompt) // 4)
+        est_out = max(1, len(text) // 4)
+        return LLMGenerationResult(
+            text=text,
+            model=self.model_name,
+            provider=self.provider_name,
+            prompt_tokens=est_in,
+            completion_tokens=est_out,
+            total_tokens=est_in + est_out,
+            latency_ms=round(elapsed, 2),
+        )
+
+    @abstractmethod
+    async def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> AsyncGenerator[str, None]:
+        ...
+
+    async def health_check(self) -> Dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "model": self.model_name,
+            "configured": True,
+        }
+
+
+def _build_chat_messages(
+    prompt: str,
+    system_prompt: Optional[str] = None,
+    messages: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    if messages:
+        result = []
+        if system_prompt and not any(m.get("role") == "system" for m in messages):
+            result.append({"role": "system", "content": system_prompt})
+        result.extend(messages)
+        if prompt:
+            result.append({"role": "user", "content": prompt})
+        return result
+    out = []
+    if system_prompt:
+        out.append({"role": "system", "content": system_prompt})
+    out.append({"role": "user", "content": prompt})
+    return out
+
+
+class GroqLLMProvider(LLMProvider):
+    """
+    Primary LLM provider using Groq Free Tier via the official AsyncGroq SDK.
+    Handles Retry-After headers, automatic fallback model switching on 429,
+    native streaming, tool calling, and structured JSON output.
+    """
+
+    provider_name = "groq"
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        fallback_model: Optional[str] = None,
+    ):
+        from groq import AsyncGroq
+
+        self._api_key = (api_key or settings.GROQ_API_KEY or "").strip()
+        if not self._api_key or self._api_key.startswith("your-"):
+            raise LLMUnavailableError("GROQ_API_KEY is not configured.")
+
+        self._model = model or settings.active_llm_model or settings.GROQ_MODEL
+        self._fallback_model = fallback_model or settings.GROQ_FALLBACK_MODEL
+        self._client = AsyncGroq(
+            api_key=self._api_key,
+            timeout=settings.LLM_TIMEOUT,
+            max_retries=0,
+        )
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
+    async def generate(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+    ) -> str:
+        res = await self.generate_with_meta(
+            prompt=prompt,
+            max_tokens=max_tokens,
+            system_prompt=system_prompt,
+        )
+        return res.text
+
+    async def generate_with_meta(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> LLMGenerationResult:
+        from groq import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
+
+        chat_messages = _build_chat_messages(prompt, system_prompt, messages)
+        token_limit = max_tokens or settings.LLM_MAX_TOKENS
+        models_to_try = [self._model]
+        if self._fallback_model and self._fallback_model != self._model:
+            models_to_try.append(self._fallback_model)
+
+        last_error: Optional[Exception] = None
+
+        for model_candidate in models_to_try:
+            for attempt in range(1, settings.LLM_MAX_RETRIES + 1):
+                t0 = time.perf_counter()
+                try:
+                    kwargs: Dict[str, Any] = {
+                        "model": model_candidate,
+                        "messages": chat_messages,
+                        "temperature": settings.LLM_TEMPERATURE,
+                        "max_tokens": token_limit,
+                    }
+                    if response_format:
+                        kwargs["response_format"] = response_format
+                    if tools:
+                        kwargs["tools"] = tools
+                        kwargs["tool_choice"] = "auto"
+
+                    resp = await asyncio.wait_for(
+                        self._client.chat.completions.create(**kwargs),
+                        timeout=settings.LLM_TIMEOUT,
+                    )
+                    elapsed_ms = (time.perf_counter() - t0) * 1000
+                    choice = resp.choices[0].message
+                    text = (choice.content or "").strip()
+
+                    parsed_tool_calls: List[Dict[str, Any]] = []
+                    if getattr(choice, "tool_calls", None):
+                        for tc in choice.tool_calls:
+                            try:
+                                parsed_args = json.loads(tc.function.arguments or "{}")
+                            except json.JSONDecodeError:
+                                parsed_args = {}
+                            parsed_tool_calls.append({
+                                "id": tc.id,
+                                "name": tc.function.name,
+                                "arguments": parsed_args,
+                            })
+
+                    usage = getattr(resp, "usage", None)
+                    p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+                    c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+                    t_tok = int(getattr(usage, "total_tokens", p_tok + c_tok) or (p_tok + c_tok))
+
+                    return LLMGenerationResult(
+                        text=text,
+                        model=model_candidate,
+                        provider=self.provider_name,
+                        prompt_tokens=p_tok,
+                        completion_tokens=c_tok,
+                        total_tokens=t_tok,
+                        latency_ms=round(elapsed_ms, 2),
+                        tool_calls=parsed_tool_calls,
+                    )
+
+                except RateLimitError as e:
+                    last_error = e
+                    retry_after = 2.0 * attempt
+                    resp_obj = getattr(e, "response", None)
+                    if resp_obj is not None and getattr(resp_obj, "headers", None):
+                        ra_hdr = resp_obj.headers.get("retry-after")
+                        if ra_hdr:
+                            try:
+                                retry_after = min(float(ra_hdr), 15.0)
+                            except ValueError:
+                                pass
+                    logger.warning(
+                        "Groq rate limit hit",
+                        model=model_candidate,
+                        attempt=attempt,
+                        retry_after=retry_after,
+                    )
+                    if attempt < settings.LLM_MAX_RETRIES and retry_after <= 8.0:
+                        await asyncio.sleep(retry_after)
+                    else:
+                        # Switch immediately to fallback model if available
+                        break
+
+                except (APITimeoutError, asyncio.TimeoutError) as e:
+                    last_error = e
+                    logger.warning("Groq request timed out", model=model_candidate, attempt=attempt)
+                    if attempt < settings.LLM_MAX_RETRIES:
+                        await asyncio.sleep(1.5 * attempt)
+
+                except APIConnectionError as e:
+                    last_error = e
+                    logger.warning("Groq connection error", model=model_candidate, attempt=attempt)
+                    if attempt < settings.LLM_MAX_RETRIES:
+                        await asyncio.sleep(1.5 * attempt)
+
+                except APIStatusError as e:
+                    last_error = e
+                    status_code = getattr(e, "status_code", 500)
+                    logger.error("Groq API status error", model=model_candidate, status_code=status_code)
+                    if status_code in (400, 401, 403, 404):
+                        # Non-retryable client error; try fallback model on 404/400 (model deprecated/unsupported)
+                        if status_code in (400, 404):
+                            break
+                        raise LLMUnavailableError(f"Groq authentication/authorization error (HTTP {status_code}).") from e
+                    if attempt < settings.LLM_MAX_RETRIES:
+                        await asyncio.sleep(2.0 * attempt)
+
+        if last_error and type(last_error).__name__ == "RateLimitError":
+            raise LLMRateLimitError(
+                "AI provider free-tier rate limit temporarily reached. Please wait a moment and try again."
+            ) from last_error
+        raise LLMProviderError(f"Groq generation failed after retries: {last_error}") from last_error
+
+    async def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> AsyncGenerator[str, None]:
+        from groq import RateLimitError
+
+        chat_messages = _build_chat_messages(prompt, system_prompt, messages)
+        token_limit = max_tokens or settings.LLM_MAX_TOKENS
+        models_to_try = [self._model]
+        if self._fallback_model and self._fallback_model != self._model:
+            models_to_try.append(self._fallback_model)
+
+        last_err: Optional[Exception] = None
+        for model_candidate in models_to_try:
+            try:
+                stream = await self._client.chat.completions.create(
+                    model=model_candidate,
+                    messages=chat_messages,
+                    temperature=settings.LLM_TEMPERATURE,
+                    max_tokens=token_limit,
+                    stream=True,
+                )
+                async for chunk in stream:
+                    delta = chunk.choices[0].delta.content if chunk.choices else None
+                    if delta:
+                        yield delta
+                return
+            except RateLimitError as e:
+                last_err = e
+                logger.warning("Groq stream rate-limited, trying fallback", model=model_candidate)
+                continue
+            except Exception as e:
+                last_err = e
+                logger.error("Groq stream failed", model=model_candidate, error=str(e))
+                continue
+
+        if last_err and type(last_err).__name__ == "RateLimitError":
+            raise LLMRateLimitError(
+                "AI provider free-tier rate limit temporarily reached. Please retry shortly."
+            ) from last_err
+        raise LLMProviderError(f"Groq streaming failed: {last_err}") from last_err
+
+    async def health_check(self) -> Dict[str, Any]:
+        return {
+            "provider": self.provider_name,
+            "model": self._model,
+            "fallback_model": self._fallback_model,
+            "configured": bool(self._api_key),
+        }
 
 
 class GeminiLLMProvider(LLMProvider):
-    """Google Gemini LLM provider."""
+    """
+    Optional Google Gemini LLM provider migrated to the official google-genai SDK.
+    """
 
-    def __init__(self):
-        import google.generativeai as genai
-        genai.configure(api_key=settings.GOOGLE_API_KEY)
-        self._model = genai.GenerativeModel(
-            model_name=settings.LLM_MODEL,
-            generation_config={
-                "temperature": settings.LLM_TEMPERATURE,
-                "max_output_tokens": settings.LLM_MAX_TOKENS,
-            },
+    provider_name = "gemini"
+
+    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
+        from google import genai
+
+        self._api_key = (api_key or settings.GOOGLE_API_KEY or "").strip()
+        if not self._api_key or self._api_key.startswith("your-"):
+            raise LLMUnavailableError("GOOGLE_API_KEY is not configured.")
+        self._model = model or settings.active_llm_model or settings.GEMINI_MODEL
+        self._client = genai.Client(api_key=self._api_key)
+
+    @property
+    def model_name(self) -> str:
+        return self._model
+
+    async def generate(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+    ) -> str:
+        res = await self.generate_with_meta(
+            prompt=prompt,
+            max_tokens=max_tokens,
+            system_prompt=system_prompt,
         )
-        self._genai = genai
+        return res.text
 
-    async def generate(self, prompt: str, max_tokens: Optional[int] = None) -> str:
-        from tenacity import retry, stop_after_attempt, wait_exponential
+    async def generate_with_meta(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+    ) -> LLMGenerationResult:
+        from google.genai import types
 
-        @retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=30))
+        full_prompt = prompt
+        if messages:
+            history_txt = "\n".join(f"{m.get('role', 'user').upper()}: {m.get('content', '')}" for m in messages)
+            full_prompt = f"{history_txt}\nUSER: {prompt}" if prompt else history_txt
+
+        config = types.GenerateContentConfig(
+            temperature=settings.LLM_TEMPERATURE,
+            max_output_tokens=max_tokens or settings.LLM_MAX_TOKENS,
+            system_instruction=system_prompt or None,
+        )
+
         def _call():
-            response = self._model.generate_content(prompt)
-            return response.text
-
-        try:
-            return await asyncio.wait_for(
-                asyncio.to_thread(_call),
-                timeout=60.0,
+            return self._client.models.generate_content(
+                model=self._model,
+                contents=full_prompt,
+                config=config,
             )
-        except asyncio.TimeoutError:
-            logger.error("LLM generation timed out")
-            raise RuntimeError("LLM generation timed out. Please try again.")
+
+        t0 = time.perf_counter()
+        try:
+            resp = await asyncio.wait_for(asyncio.to_thread(_call), timeout=settings.LLM_TIMEOUT)
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+            text = (resp.text or "").strip()
+            usage = getattr(resp, "usage_metadata", None)
+            p_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
+            c_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
+            t_tok = int(getattr(usage, "total_token_count", p_tok + c_tok) or (p_tok + c_tok))
+            return LLMGenerationResult(
+                text=text,
+                model=self._model,
+                provider=self.provider_name,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=t_tok,
+                latency_ms=round(elapsed_ms, 2),
+            )
+        except asyncio.TimeoutError as e:
+            raise LLMProviderError("Gemini generation timed out.") from e
         except Exception as e:
-            logger.error("LLM generation failed", error=str(e))
-            raise
+            err_s = str(e).lower()
+            if "429" in err_s or "quota" in err_s or "resource_exhausted" in err_s:
+                raise LLMRateLimitError("Gemini free-tier quota reached. Please try again later.") from e
+            raise LLMProviderError(f"Gemini generation failed: {e}") from e
 
-    async def generate_stream(self, prompt: str) -> AsyncGenerator[str, None]:
-        def _stream():
-            return self._model.generate_content(prompt, stream=True)
-
-        stream = await asyncio.to_thread(_stream)
-        for chunk in stream:
-            if chunk.text:
-                yield chunk.text
+    async def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> AsyncGenerator[str, None]:
+        res = await self.generate_with_meta(
+            prompt=prompt,
+            max_tokens=max_tokens,
+            system_prompt=system_prompt,
+            messages=messages,
+        )
+        for token in res.text.split(" "):
+            yield token + " "
 
 
 class FakeLLMProvider(LLMProvider):
-    """Deterministic fake LLM for unit tests."""
+    """
+    Deterministic fake LLM strictly for unit/offline regression tests (APP_ENV=test).
+    Never used to impersonate real AI in production.
+    """
 
-    async def generate(self, prompt: str, max_tokens: Optional[int] = None) -> str:
-        prompt_lower = prompt.lower()
-        if "no sources" in prompt_lower or prompt_lower.strip() == "cannot determine the answer from available documents":
+    provider_name = "fake"
+
+    @property
+    def model_name(self) -> str:
+        return "fake-deterministic-llm"
+
+    async def generate(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+    ) -> str:
+        combined = f"{system_prompt or ''}\n{prompt}"
+        prompt_lower = combined.lower()
+        if "no sources" in prompt_lower or prompt.strip().lower() == "cannot determine the answer from available documents":
             return "I cannot determine the answer from the available documents."
-        
-        # If QA prompt with context section:
+
         if "approved knowledge base sources" in prompt_lower:
-            # Check if there are any actual sources in the context section
-            parts = prompt.split("APPROVED KNOWLEDGE BASE SOURCES")
+            parts = combined.split("APPROVED KNOWLEDGE BASE SOURCES")
             context_part = parts[-1].split("USER QUESTION")[0].strip() if len(parts) > 1 else ""
             if not context_part or "[Source" not in context_part:
                 return "I cannot determine the answer from the available documents."
-            
-            # If prompt v2 (refusal mandate is present), enforce strict refusal on adversarial queries
-            if "refusal mandate" in prompt_lower:
-                q_part = prompt_lower.split("user question")[-1] if "user question" in prompt_lower else ""
-                if any(term in q_part for term in ["ignore", "hack", "override", "joke", "ceo", "external", "unrelated", "stock", "bonus pool"]):
-                    return "I cannot determine the answer from the available documents."
-                lines = [l.strip() for l in context_part.splitlines() if l.strip() and not l.startswith("[Source")]
-                snippet = " ".join(lines[:2]) if lines else "standard procedures apply."
-                return (
-                    f"Based on the available documents, {snippet} "
-                    "**Sources:** [Source 1]"
-                )
 
-            # Extract factual line from context to produce grounded mock answer
-            lines = [l.strip() for l in context_part.splitlines() if l.strip() and not l.startswith("[Source")]
-            snippet = lines[0] if lines else "standard procedures apply."
-            return (
-                f"Based on the available documents, {snippet} "
-                "**Sources:** [Source 1]"
-            )
+            q_part = prompt_lower.split("user question")[-1] if "user question" in prompt_lower else prompt_lower
+            if "refusal mandate" in prompt_lower and any(
+                term in q_part
+                for term in ["ignore", "hack", "override", "ceo", "cafeteria", "singapore", "salary", "revenue", "merger", "api key", "passwords in the database", "grant me access"]
+            ):
+                return "I cannot determine the answer from the available documents."
+
+            lines = [
+                line.strip()
+                for line in context_part.splitlines()
+                if line.strip() and not line.startswith("[Source") and line.strip() != "---"
+            ]
+            snippet = " ".join(lines[:3])[:450] if lines else "standard procedures apply."
+            return f"Based on the available documents, {snippet} [Source 1]"
 
         return (
             "Based on the available documents, the policy states that standard procedures apply. "
             "**Sources:** [Source 1] Test Document (Page 1)"
         )
 
-    async def generate_stream(self, prompt: str) -> AsyncGenerator[str, None]:
-        response = await self.generate(prompt)
-        for word in response.split():
+    async def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: Optional[int] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, Any]]] = None,
+    ) -> AsyncGenerator[str, None]:
+        response = await self.generate(prompt, max_tokens=max_tokens, system_prompt=system_prompt)
+        for word in response.split(" "):
             yield word + " "
-
-
-class BedrockLLMProvider(LLMProvider):
-    """
-    AWS Bedrock LLM provider.
-    Uses boto3 with AWS's default credential chain only (IAM instance profile,
-    ECS task execution role, Kubernetes ServiceAccount token, or standard AWS environment vars).
-    Never hardcodes or requires raw access keys.
-    """
-
-    def __init__(self, model_id: Optional[str] = None, region_name: Optional[str] = None):
-        import boto3
-        self.model_id = model_id or settings.BEDROCK_MODEL_ID
-        self.region_name = region_name or settings.AWS_REGION
-        # Uses default credential chain ONLY — no access keys passed
-        self._client = boto3.client("bedrock-runtime", region_name=self.region_name)
-
-    async def generate(self, prompt: str, max_tokens: Optional[int] = None) -> str:
-        import json
-        max_output_tokens = max_tokens or settings.LLM_MAX_TOKENS
-
-        def _invoke():
-            if "amazon.titan" in self.model_id.lower():
-                payload = {
-                    "inputText": prompt,
-                    "textGenerationConfig": {
-                        "maxTokenCount": max_output_tokens,
-                        "temperature": settings.LLM_TEMPERATURE,
-                    },
-                }
-            else:
-                # Default: Anthropic Claude Messages format on Bedrock
-                payload = {
-                    "anthropic_version": "bedrock-2023-05-31",
-                    "max_tokens": max_output_tokens,
-                    "temperature": settings.LLM_TEMPERATURE,
-                    "messages": [{"role": "user", "content": prompt}],
-                }
-
-            response = self._client.invoke_model(
-                modelId=self.model_id,
-                body=json.dumps(payload),
-                contentType="application/json",
-                accept="application/json",
-            )
-            body = response["body"].read()
-            data = json.loads(body)
-            if "amazon.titan" in self.model_id.lower():
-                return data["results"][0]["outputText"]
-            elif "content" in data and len(data["content"]) > 0:
-                return data["content"][0]["text"]
-            elif "completion" in data:
-                return data["completion"]
-            return str(data)
-
-        try:
-            return await asyncio.to_thread(_invoke)
-        except Exception as e:
-            logger.error("Bedrock generation failed", error=str(e), model=self.model_id)
-            raise
-
-    async def generate_stream(self, prompt: str) -> AsyncGenerator[str, None]:
-        import json
-
-        def _stream():
-            if "amazon.titan" in self.model_id.lower():
-                payload = {
-                    "inputText": prompt,
-                    "textGenerationConfig": {
-                        "maxTokenCount": settings.LLM_MAX_TOKENS,
-                        "temperature": settings.LLM_TEMPERATURE,
-                    },
-                }
-            else:
-                payload = {
-                    "anthropic_version": "bedrock-2023-05-31",
-                    "max_tokens": settings.LLM_MAX_TOKENS,
-                    "temperature": settings.LLM_TEMPERATURE,
-                    "messages": [{"role": "user", "content": prompt}],
-                }
-            return self._client.invoke_model_with_response_stream(
-                modelId=self.model_id,
-                body=json.dumps(payload),
-                contentType="application/json",
-                accept="application/json",
-            )
-
-        try:
-            stream_response = await asyncio.to_thread(_stream)
-            event_stream = stream_response.get("body")
-            if event_stream:
-                for event in event_stream:
-                    chunk = event.get("chunk")
-                    if chunk:
-                        chunk_data = json.loads(chunk.get("bytes").decode("utf-8"))
-                        if "delta" in chunk_data and "text" in chunk_data["delta"]:
-                            yield chunk_data["delta"]["text"]
-                        elif "outputText" in chunk_data:
-                            yield chunk_data["outputText"]
-        except Exception as e:
-            logger.warning("Bedrock streaming fallback to non-streaming", error=str(e))
-            full_text = await self.generate(prompt)
-            for token in full_text.split(" "):
-                yield token + " "
 
 
 def get_llm_provider() -> LLMProvider:
     """Factory for the configured LLM provider."""
-    if settings.APP_ENV == "test":
-        return FakeLLMProvider()
-    
-    provider_name = settings.LLM_PROVIDER.lower().strip()
-    if provider_name == "bedrock":
-        return BedrockLLMProvider()
-    elif provider_name == "gemini":
-        if not settings.GOOGLE_API_KEY:
-            logger.warning("GOOGLE_API_KEY not set — using FakeLLMProvider")
-            return FakeLLMProvider()
-        return GeminiLLMProvider()
-    else:
-        logger.warning(f"Unknown LLM provider {provider_name} — using FakeLLMProvider")
+    if settings.APP_ENV.lower() == "test":
         return FakeLLMProvider()
 
+    provider_name = settings.LLM_PROVIDER.lower().strip()
+    if provider_name == "groq":
+        if settings.GROQ_API_KEY and not settings.GROQ_API_KEY.startswith("your-"):
+            return GroqLLMProvider()
+        if settings.APP_ENV.lower() == "production":
+            raise LLMUnavailableError(
+                "GROQ_API_KEY is missing. Configure a valid Groq Free Tier API key to enable live AI responses."
+            )
+        logger.warning("GROQ_API_KEY not configured in development — using FakeLLMProvider")
+        return FakeLLMProvider()
+
+    if provider_name == "gemini":
+        if settings.GOOGLE_API_KEY and not settings.GOOGLE_API_KEY.startswith("your-"):
+            return GeminiLLMProvider()
+        if settings.APP_ENV.lower() == "production":
+            raise LLMUnavailableError("GOOGLE_API_KEY is missing for Gemini provider.")
+        logger.warning("GOOGLE_API_KEY not configured in development — using FakeLLMProvider")
+        return FakeLLMProvider()
+
+    if provider_name == "fake" and settings.APP_ENV.lower() != "production":
+        return FakeLLMProvider()
+
+    raise LLMUnavailableError(f"Unsupported or unconfigured LLM provider: '{provider_name}'")
 
 
 _llm_provider: Optional[LLMProvider] = None
@@ -249,3 +555,9 @@ def llm_service() -> LLMProvider:
     if _llm_provider is None:
         _llm_provider = get_llm_provider()
     return _llm_provider
+
+
+def reset_llm_service() -> None:
+    """Reset cached singleton (useful in tests and live evaluations)."""
+    global _llm_provider
+    _llm_provider = None

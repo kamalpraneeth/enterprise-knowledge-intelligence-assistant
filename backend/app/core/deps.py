@@ -1,14 +1,18 @@
 """
-FastAPI dependency functions for authentication and authorization.
+FastAPI dependency functions for authentication and role-based authorization.
 """
 from typing import Optional
-import structlog
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+import uuid
+
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+import structlog
 
 from app.core.security import decode_token
 from app.db.session import get_db
+from app.models.conversation import AuditEvent
 from app.models.user import User, UserRole
 
 logger = structlog.get_logger(__name__)
@@ -20,7 +24,7 @@ async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Extract and validate JWT token, return the authenticated user."""
+    """Extract and validate JWT access token, return the authenticated active user."""
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -33,11 +37,10 @@ async def get_current_user(
     if not payload or payload.get("type") != "access":
         raise credentials_exception
 
-    user_id: str = payload.get("sub")
+    user_id: Optional[str] = payload.get("sub")
     if not user_id:
         raise credentials_exception
 
-    from sqlalchemy import select
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 
@@ -55,13 +58,8 @@ async def get_current_active_user(
     return current_user
 
 
-import uuid
-from fastapi import Request
-from app.models.conversation import AuditEvent
-
-
 def require_role(*roles: UserRole):
-    """Dependency factory that enforces role-based access control and audit-logs violations."""
+    """Dependency factory that enforces RBAC and persists an AuditEvent on denial."""
     async def role_checker(
         request: Request,
         current_user: User = Depends(get_current_user),
@@ -74,7 +72,7 @@ def require_role(*roles: UserRole):
                     user_id=current_user.id,
                     event_type="rbac_denied",
                     resource_type="endpoint",
-                    resource_id=request.url.path,
+                    resource_id=request.url.path[:255],
                     details={
                         "attempted_role": current_user.role.value,
                         "required_roles": [r.value for r in roles],
@@ -102,3 +100,7 @@ def require_admin():
 
 def require_knowledge_manager():
     return require_role(UserRole.ADMIN, UserRole.KNOWLEDGE_MANAGER)
+
+
+def require_non_demo():
+    return require_role(UserRole.ADMIN, UserRole.KNOWLEDGE_MANAGER, UserRole.EMPLOYEE)

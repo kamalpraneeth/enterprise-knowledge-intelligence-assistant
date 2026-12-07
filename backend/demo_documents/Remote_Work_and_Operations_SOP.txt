@@ -1,0 +1,49 @@
+ACME CORPORATION (SYNTHETIC DEMO DOCUMENT)
+REMOTE WORK AND WORKPLACE OPERATIONS STANDARD OPERATING PROCEDURE
+Document Reference: ACME-OPS-004
+Classification: Public Sample
+Effective Date: January 1, 2024
+
+================================================================================
+SECTION 1: REMOTE WORK POLICY
+================================================================================
+
+1.1 Hybrid Eligibility
+Full-time employees who have completed their initial 90-day orientation may work remotely up to 3 days per week with written manager approval. Core collaboration days in-office are Tuesday and Wednesday.
+
+1.2 Remote Equipment Stipend
+Approved hybrid and remote employees are eligible for a one-time home office equipment stipend of up to $500 upon joining, with manager pre-approval and itemized receipts submitted via the finance portal.
+
+================================================================================
+SECTION 2: WORKPLACE SAFETY AND INCIDENT REPORTING
+================================================================================
+
+2.1 Safety Incident Reporting
+All workplace safety incidents, near misses, and ergonomic injuries must be reported to the HR department within 24 hours using the official incident report form in the employee portal.
+
+2.2 Emergency Escalation
+Life-safety emergencies must be reported immediately to local emergency services (911) and campus security at ext. 9911 before completing the HR incident report form.
+
+================================================================================
+SECTION 3: PARENTAL LEAVE AND OVERTIME COMPENSATION
+================================================================================
+
+3.1 Parental Leave Requests
+Employees requesting paid parental leave must submit a parental leave request to HR at least 8 weeks before the expected leave start date. Eligible full-time employees receive up to 12 weeks of paid parental leave.
+
+3.2 Overtime Compensation
+Non-exempt hourly employees are compensated for overtime at 1.5 times their regular hourly rate for authorized hours worked beyond 40 hours per workweek. Manager pre-approval is required for scheduled overtime.
+
+================================================================================
+SECTION 4: PERFORMANCE MANAGEMENT AND ONBOARDING
+================================================================================
+
+4.1 Semi-Annual Performance Reviews
+Performance reviews are conducted semi-annually in June and December by direct managers, evaluating goal completion, core competencies, and career development plans.
+
+4.2 New Employee Onboarding Training
+All new employees must complete mandatory onboarding training including workplace compliance, information security awareness, and role-specific modules within the first 30 days of employment.
+
+================================================================================
+END OF REMOTE WORK AND OPERATIONS SOP
+================================================================================

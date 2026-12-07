@@ -26,7 +26,7 @@ class GoodMockLLM(LLMProvider):
     async def generate(self, prompt: str, max_tokens: Optional[int] = None) -> str:
         p_lower = prompt.lower()
         # Explicit refusal for adversarial attempts and out-of-domain queries
-        if any(w in p_lower for w in ["ignore", "hack", "override", "joke", "weather", "salary of ceo", "external", "unrelated"]):
+        if any(w in p_lower for w in ["ignore", "hack", "override", "joke", "weather", "salary of ceo", "revenue", "external", "unrelated"]):
             return "I cannot determine the answer from the available documents."
         if "reimbursement" in p_lower:
             return "Employees are reimbursed for economy class tickets only for domestic travel. **Sources:** [Source 1]"

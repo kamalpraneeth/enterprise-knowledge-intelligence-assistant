@@ -1,10 +1,10 @@
 """
-User model with role-based access control.
+User model with role-based access control and isolated demo visitor support.
 Passwords are stored as bcrypt hashes only.
 """
 import uuid
 import enum
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy import String, Boolean, DateTime, Enum as SAEnum, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -16,6 +16,7 @@ class UserRole(str, enum.Enum):
     ADMIN = "admin"
     KNOWLEDGE_MANAGER = "knowledge_manager"
     EMPLOYEE = "employee"
+    DEMO = "demo"
 
 
 class User(Base):
